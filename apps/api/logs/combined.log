@@ -1,0 +1,28 @@
+2026-07-07 16:03:14 [info]: ✅ Database connected
+2026-07-07 16:03:14 [info]: Redis client connected
+2026-07-07 16:03:14 [info]: Redis client ready
+2026-07-07 16:03:14 [info]: ✅ Redis connected
+2026-07-07 16:03:14 [info]: 🚀 Server running on port 4000
+2026-07-07 16:03:14 [info]: 📚 Environment: development
+2026-07-07 16:04:11 [info]: GET / 404 - 5ms - ::1
+2026-07-07 16:04:11 [info]: GET /favicon.ico 404 - 0ms - ::1
+2026-07-07 16:06:30 [info]: GET /health 200 - 1ms - ::1
+2026-07-07 16:06:30 [info]: GET /favicon.ico 404 - 0ms - ::1
+2026-07-07 16:07:03 [info]: SIGINT received. Starting graceful shutdown...
+2026-07-07 16:11:18 [info]: ✅ Database connected
+2026-07-07 16:11:18 [info]: Redis client connected
+2026-07-07 16:11:18 [info]: Redis client ready
+2026-07-07 16:11:18 [info]: ✅ Redis connected
+2026-07-07 16:11:18 [info]: 🚀 Server running on port 4000
+2026-07-07 16:11:18 [info]: 📚 Environment: development
+2026-07-07 16:50:40 [info]: ✅ Database connected
+2026-07-07 16:50:40 [info]: Redis client connected
+2026-07-07 16:50:40 [info]: Redis client ready
+2026-07-07 16:50:40 [info]: ✅ Redis connected
+2026-07-07 16:50:40 [info]: 🚀 Server running on port 4000
+2026-07-07 16:50:40 [info]: 📚 Environment: development
+2026-07-07 16:51:28 [info]: POST /login 200 - 244ms - ::1
+2026-07-07 16:51:28 [info]: GET /me 200 - 21ms - ::1
+2026-07-07 16:51:37 [info]: POST /logout 200 - 26ms - ::1
+2026-07-07 16:52:50 [info]: POST /register 201 - 91ms - ::1
+2026-07-07 16:52:50 [info]: GET /me 200 - 9ms - ::1
