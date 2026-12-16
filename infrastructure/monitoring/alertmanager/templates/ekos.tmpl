@@ -1,0 +1,50 @@
+{{/*
+  EKOS Alertmanager notification templates (Phase 6)
+
+  Goal: a notification that is actionable on its own. Every message carries the
+  severity, what fired, how many instances, the description, and a runbook
+  pointer, so the responder does not have to open Grafana first just to find out
+  what the alert means.
+*/}}
+
+{{ define "ekos.slack.title" -}}
+{{ if eq .Status "firing" }}{{ if eq .CommonLabels.severity "critical" }}:rotating_light:{{ else }}:warning:{{ end }}{{ else }}:white_check_mark:{{ end }} [{{ .Status | toUpper }}{{ if eq .Status "firing" }}:{{ .Alerts.Firing | len }}{{ end }}] {{ .CommonLabels.alertname }}
+{{- end }}
+
+{{ define "ekos.slack.text" -}}
+*Severity:* `{{ .CommonLabels.severity | default "unknown" }}`  |  *Category:* `{{ .CommonLabels.category | default "n/a" }}`  |  *Environment:* `{{ .CommonLabels.environment | default "n/a" }}`
+
+{{ range .Alerts -}}
+{{ if .Annotations.summary }}*{{ .Annotations.summary }}*{{ end }}
+{{ if .Annotations.description }}{{ .Annotations.description }}{{ end }}
+{{ if .Labels.instance }}• Instance: `{{ .Labels.instance }}`{{ end }}
+{{ if .Labels.queue }}• Queue: `{{ .Labels.queue }}`{{ end }}
+{{ if .Labels.name }}• Container: `{{ .Labels.name }}`{{ end }}
+{{ if .Annotations.runbook }}• Runbook: `{{ .Annotations.runbook }}`{{ end }}
+• Started: {{ .StartsAt.Format "2006-01-02 15:04:05 MST" }}
+
+{{ end -}}
+{{- end }}
+
+{{ define "ekos.email.subject" -}}
+[EKOS {{ .CommonLabels.severity | toUpper }}] {{ .CommonLabels.alertname }}{{ if eq .Status "firing" }} ({{ .Alerts.Firing | len }} firing){{ else }} RESOLVED{{ end }}
+{{- end }}
+
+{{ define "ekos.email.body" -}}
+Status: {{ .Status | toUpper }}
+Alert: {{ .CommonLabels.alertname }}
+Severity: {{ .CommonLabels.severity | default "unknown" }}
+Category: {{ .CommonLabels.category | default "n/a" }}
+Cluster: {{ .CommonLabels.cluster | default "n/a" }}
+
+{{ range .Alerts }}
+----------------------------------------
+Summary: {{ .Annotations.summary }}
+Description: {{ .Annotations.description }}
+Runbook: {{ .Annotations.runbook | default "docs/RUNBOOK.md" }}
+Started: {{ .StartsAt.Format "2006-01-02 15:04:05 MST" }}
+Labels:
+{{ range .Labels.SortedPairs }}  {{ .Name }} = {{ .Value }}
+{{ end }}
+{{ end }}
+{{- end }}

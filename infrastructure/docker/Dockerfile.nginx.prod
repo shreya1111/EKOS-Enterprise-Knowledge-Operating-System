@@ -1,0 +1,91 @@
+# =============================================================================
+# EKOS edge NGINX - production image
+#
+# Built rather than bind-mounted for two reasons:
+#   1. the stock image ships /etc/nginx/conf.d/default.conf, whose
+#      `listen 80 default_server` collides with ours; it has to be removed
+#   2. an immutable, versioned proxy config is a deployable artefact that CI can
+#      validate with `nginx -t` before it ever reaches production
+#
+# Configuration is templated: the official entrypoint runs envsubst over
+# /etc/nginx/templates and writes the result under /etc/nginx (preserving the
+# conf.d/ and snippets/ subdirectories), so every tunable is an env var.
+# =============================================================================
+
+FROM nginx:1.27-alpine
+
+# curl -> healthcheck; openssl -> self-signed bootstrap certificate;
+# tzdata -> correct timestamps in access logs.
+RUN apk add --no-cache curl openssl tzdata
+
+# Remove the stock server block so it cannot shadow ours.
+RUN rm -f /etc/nginx/conf.d/default.conf
+
+COPY infrastructure/nginx/templates/ /etc/nginx/templates/
+COPY infrastructure/docker/entrypoints/nginx-entrypoint.sh /docker-entrypoint.d/05-ekos-bootstrap.sh
+
+# Write rendered config to /etc/nginx (not the default /etc/nginx/conf.d) so
+# nginx.conf.template, conf.d/*.template and snippets/*.template each land in
+# the right place.
+ENV NGINX_ENVSUBST_OUTPUT_DIR=/etc/nginx \
+    NGINX_ENVSUBST_TEMPLATE_DIR=/etc/nginx/templates \
+    NGINX_ENVSUBST_TEMPLATE_SUFFIX=.template
+
+# ---------------------------------------------------------------------------
+# Defaults for every templated variable.
+#
+# envsubst only substitutes variables that exist in the environment; an
+# undefined one is left as the literal string `${FOO}` and nginx then fails to
+# parse. Declaring defaults here means the image starts with no external
+# configuration, and docker-compose overrides only what differs.
+# ---------------------------------------------------------------------------
+ENV NGINX_WORKER_PROCESSES=auto \
+    NGINX_WORKER_CONNECTIONS=4096 \
+    NGINX_KEEPALIVE_TIMEOUT=65s \
+    NGINX_CLIENT_MAX_BODY_SIZE=100m \
+    NGINX_CLIENT_BODY_TIMEOUT=120s \
+    NGINX_SEND_TIMEOUT=120s \
+    PRIMARY_DOMAIN=localhost \
+    ADDITIONAL_DOMAINS="" \
+    API_UPSTREAM=api:4000 \
+    AI_UPSTREAM=ai:8000 \
+    WEB_UPSTREAM=web:8080 \
+    GRAFANA_UPSTREAM=grafana:3000 \
+    RATE_LIMIT_GENERAL=100r/s \
+    RATE_LIMIT_GENERAL_BURST=200 \
+    RATE_LIMIT_API=50r/s \
+    RATE_LIMIT_API_BURST=100 \
+    RATE_LIMIT_AUTH=5r/m \
+    RATE_LIMIT_AUTH_BURST=10 \
+    RATE_LIMIT_AI=10r/s \
+    RATE_LIMIT_AI_BURST=20 \
+    RATE_LIMIT_UPLOAD=10r/m \
+    RATE_LIMIT_UPLOAD_BURST=5 \
+    RATE_LIMIT_WEBHOOK=30r/s \
+    RATE_LIMIT_WEBHOOK_BURST=60 \
+    MAX_CONN_PER_IP=50 \
+    MAX_UPLOAD_SIZE=100m \
+    API_CONNECT_TIMEOUT=5s \
+    API_READ_TIMEOUT=60s \
+    AI_CONNECT_TIMEOUT=10s \
+    AI_READ_TIMEOUT=300s \
+    AI_STREAM_TIMEOUT=600s \
+    UPLOAD_TIMEOUT=600s \
+    REPORT_DOWNLOAD_TIMEOUT=300s \
+    WEBSOCKET_TIMEOUT=3600s \
+    API_CACHE_TTL=30s \
+    STATIC_CACHE_TTL=365d \
+    CSP_CONNECT_EXTRA="" \
+    METRICS_ALLOW_CIDR=127.0.0.1/32 \
+    TRUSTED_PROXY_CIDR=127.0.0.1/32
+
+RUN mkdir -p /var/cache/nginx/static /var/cache/nginx/api /var/www/certbot /etc/nginx/ssl
+
+EXPOSE 80 443
+
+# Probes the plain-HTTP endpoint so the check succeeds even before a real
+# certificate is installed.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD curl -fsS http://localhost/nginx-health || exit 1
+
+STOPSIGNAL SIGQUIT

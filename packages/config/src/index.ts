@@ -1,5 +1,6 @@
 export const API_CONFIG = {
-  BASE_URL: 'http://localhost:4000/api', // Override this in your app using import.meta.env
+  BASE_URL: '/api', // Auth API - Override with import.meta.env.VITE_API_URL
+  DOCUMENT_API_URL: '/api/v1', // Document API - Override with import.meta.env.VITE_DOCUMENT_API_URL
   TIMEOUT: 30000,
 };
 

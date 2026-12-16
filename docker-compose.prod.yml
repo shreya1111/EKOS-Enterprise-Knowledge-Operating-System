@@ -1,0 +1,718 @@
+# =============================================================================
+# EKOS - production stack (Phase 6)
+#
+# The existing docker-compose.yml stays as the DEVELOPMENT stack (bind-mounted
+# source, dev Dockerfiles, hot reload). This file is separate rather than an
+# override because almost nothing is shared: different Dockerfiles, no source
+# mounts, no published database ports, non-root users, resource limits, and a
+# split worker topology.
+#
+#   Bring up:   docker compose -f docker-compose.prod.yml --env-file .env.production up -d
+#   Monitoring: docker compose -f docker-compose.monitoring.yml --env-file .env.production up -d
+#   Validate:   docker compose -f docker-compose.prod.yml config -q
+#
+# Design decisions worth knowing before editing:
+#
+#  1. Two networks. Only `nginx` sits on `edge`; the datastores are on `backend`
+#     with no route to the internet-facing interface. A compromised edge cannot
+#     reach Postgres directly.
+#  2. No published ports on postgres/redis/neo4j. In development they are
+#     published for tooling convenience; in production that is an internet-facing
+#     database. Use `docker compose exec` or an SSH tunnel instead.
+#  3. Workers run in a dedicated `api-worker` service, and the API replicas run
+#     with WORKERS_ENABLED=false. Sharing a process means a burst of report
+#     rendering adds event-loop lag to every API response, and `--scale api=N`
+#     would multiply worker concurrency by N.
+#  4. Exactly one container owns schema migrations (RUN_MIGRATIONS=true on `api`
+#     and on `ai`). Every other replica starts with it disabled so concurrent
+#     `prisma migrate deploy` / `alembic upgrade head` runs cannot race.
+#  5. Every secret comes from the environment (.env.production, or the
+#     orchestrator's secret store). There are no default credentials in this
+#     file - a missing variable fails the deploy loudly, which is the correct
+#     outcome.
+# =============================================================================
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    # Bounded log files. Without this, a chatty container fills the host disk and
+    # takes the whole stack down - the most common self-inflicted Docker outage.
+    max-size: '50m'
+    max-file: '5'
+    # Promtail reads these through the Docker socket, so labels declared on the
+    # service are what become Loki labels.
+    labels: 'logging_service,logging_role'
+
+x-restart: &default-restart
+  restart: unless-stopped
+
+x-node-common: &node-common
+  image: ${REGISTRY:-ekos}/ekos-api:${IMAGE_TAG:-latest}
+  build:
+    context: .
+    dockerfile: infrastructure/docker/Dockerfile.api.prod
+    args:
+      GIT_COMMIT: ${GIT_COMMIT:-unknown}
+  env_file:
+    - .env.production
+  environment: &node-env
+    NODE_ENV: production
+    APP_VERSION: ${IMAGE_TAG:-1.0.0}
+    GIT_COMMIT: ${GIT_COMMIT:-unknown}
+    DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?connection_limit=${DB_POOL_SIZE:-10}&pool_timeout=20
+    REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+    BULLMQ_REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/3
+    AI_SERVICE_BASE_URL: http://ai:8000/api/v1
+    # Behind the edge proxy: required for correct client IPs in rate limiting
+    # and audit logs (see TRUST_PROXY_HOPS in apps/api/src/server.ts).
+    TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-1}
+    OTEL_ENABLED: ${OTEL_ENABLED:-true}
+    OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+
+services:
+  # ===========================================================================
+  # Edge: TLS termination, rate limiting, routing, caching
+  # ===========================================================================
+  nginx:
+    <<: *default-restart
+    image: ${REGISTRY:-ekos}/ekos-nginx:${IMAGE_TAG:-latest}
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.nginx.prod
+    container_name: ekos-nginx
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+      ai:
+        condition: service_started
+    ports:
+      - '${HTTP_PORT:-80}:80'
+      - '${HTTPS_PORT:-443}:443'
+    environment:
+      PRIMARY_DOMAIN: ${PRIMARY_DOMAIN}
+      ADDITIONAL_DOMAINS: ${ADDITIONAL_DOMAINS:-}
+      API_UPSTREAM: api:4000
+      AI_UPSTREAM: ai:8000
+      WEB_UPSTREAM: web:8080
+      GRAFANA_UPSTREAM: grafana:3000
+      NGINX_WORKER_PROCESSES: ${NGINX_WORKER_PROCESSES:-auto}
+      NGINX_WORKER_CONNECTIONS: ${NGINX_WORKER_CONNECTIONS:-4096}
+      NGINX_CLIENT_MAX_BODY_SIZE: ${MAX_UPLOAD_SIZE:-100m}
+      MAX_UPLOAD_SIZE: ${MAX_UPLOAD_SIZE:-100m}
+      RATE_LIMIT_GENERAL: ${RATE_LIMIT_GENERAL:-100r/s}
+      RATE_LIMIT_API: ${RATE_LIMIT_API:-50r/s}
+      RATE_LIMIT_AUTH: ${RATE_LIMIT_AUTH:-5r/m}
+      RATE_LIMIT_AI: ${RATE_LIMIT_AI:-10r/s}
+      RATE_LIMIT_UPLOAD: ${RATE_LIMIT_UPLOAD:-10r/m}
+      METRICS_ALLOW_CIDR: ${METRICS_ALLOW_CIDR:-127.0.0.1/32}
+      TRUSTED_PROXY_CIDR: ${TRUSTED_PROXY_CIDR:-127.0.0.1/32}
+      CSP_CONNECT_EXTRA: ${CSP_CONNECT_EXTRA:-}
+    volumes:
+      # Certificates and DH params persist across container rebuilds; the
+      # bootstrap hook only generates a self-signed pair if this volume is empty.
+      - nginx_ssl:/etc/nginx/ssl
+      - certbot_webroot:/var/www/certbot
+      - nginx_cache:/var/cache/nginx
+    networks:
+      - edge
+      - backend
+    labels:
+      logging: 'promtail'
+      logging_service: 'ekos-nginx'
+      logging_role: 'edge'
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          cpus: '${NGINX_CPU_LIMIT:-1}'
+          memory: ${NGINX_MEMORY_LIMIT:-256M}
+    # nginx needs to rebind privileged ports 80/443 only at startup; dropping the
+    # rest of the default capability set shrinks the attack surface on the one
+    # container that is directly internet-facing.
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+
+  # ===========================================================================
+  # Web SPA (static assets served by an in-image nginx)
+  # ===========================================================================
+  web:
+    <<: *default-restart
+    image: ${REGISTRY:-ekos}/ekos-web:${IMAGE_TAG:-latest}
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.web.prod
+      args:
+        # Same-origin relative paths: the edge routes /api to Node and /api/v1 to
+        # Python, so one image works in every environment without a rebuild.
+        VITE_API_URL: ${VITE_API_URL:-/api}
+        VITE_DOCUMENT_API_URL: ${VITE_DOCUMENT_API_URL:-/api/v1}
+        VITE_APP_VERSION: ${IMAGE_TAG:-1.0.0}
+    container_name: ekos-web
+    expose:
+      - '8080'
+    networks:
+      - backend
+    labels:
+      logging: 'promtail'
+      logging_service: 'ekos-web'
+      logging_role: 'frontend'
+    logging: *default-logging
+    healthcheck:
+      test: ['CMD', 'curl', '-fsS', 'http://localhost:8080/healthz']
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: '${WEB_CPU_LIMIT:-0.5}'
+          memory: ${WEB_MEMORY_LIMIT:-128M}
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/cache/nginx
+      - /var/run/nginx
+    security_opt:
+      - no-new-privileges:true
+
+  # ===========================================================================
+  # Node API (Express) - HTTP only, no workers, no scheduler
+  # ===========================================================================
+  api:
+    <<: [*node-common, *default-restart]
+    # No `container_name`: it is mutually exclusive with `deploy.replicas` > 1,
+    # since replicas cannot share one name. Compose names them
+    # ekos-api-1, ekos-api-2, ... Promtail keys off the `logging_service` label
+    # rather than the container name for exactly this reason, so log labels stay
+    # stable regardless of replica index.
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      <<: *node-env
+      PROCESS_ROLE: api
+      # This is the single migration owner for the Prisma-managed tables.
+      RUN_MIGRATIONS: 'true'
+      # Jobs and scheduling belong to api-worker. See note 3 in the header.
+      WORKERS_ENABLED: 'false'
+      SCHEDULER_ENABLED: 'false'
+      OTEL_SERVICE_NAME: ekos-api
+    expose:
+      - '4000'
+    volumes:
+      # Report artefacts are written here and served back by the API. Shared with
+      # api-worker, which is the process that actually generates them.
+      - api_storage:/app/apps/api/storage
+      - api_logs:/app/logs
+    networks:
+      - backend
+    labels:
+      logging: 'promtail'
+      logging_service: 'ekos-api'
+      logging_role: 'api'
+    logging: *default-logging
+    healthcheck:
+      # Readiness, not liveness: Docker should only route to a replica that can
+      # reach Postgres and Redis.
+      test: ['CMD', 'curl', '-fsS', 'http://localhost:4000/health/ready']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    stop_grace_period: 30s
+    deploy:
+      replicas: ${API_REPLICAS:-2}
+      resources:
+        limits:
+          cpus: '${API_CPU_LIMIT:-2}'
+          memory: ${API_MEMORY_LIMIT:-1G}
+        reservations:
+          memory: ${API_MEMORY_RESERVATION:-256M}
+    security_opt:
+      - no-new-privileges:true
+
+  # ===========================================================================
+  # Node background workers + cron scheduler (lease-guarded)
+  # ===========================================================================
+  api-worker:
+    <<: [*node-common, *default-restart]
+    # Replicated; see the note on the `api` service about container_name.
+    command: ['node', 'apps/api/dist/worker.js']
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    environment:
+      <<: *node-env
+      PROCESS_ROLE: worker
+      # `api` owns migrations; a worker starting concurrently must not race it.
+      RUN_MIGRATIONS: 'false'
+      WORKERS_ENABLED: 'true'
+      # Every replica competes for the Redis lease; exactly one wins and runs the
+      # scheduler, so scaling this service does not duplicate scheduled triggers.
+      SCHEDULER_ENABLED: 'true'
+      WORKER_OPS_PORT: 4001
+      OTEL_SERVICE_NAME: ekos-api-worker
+      WORKFLOW_QUEUE_CONCURRENCY: ${WORKFLOW_QUEUE_CONCURRENCY:-5}
+    expose:
+      - '4001'
+    volumes:
+      - api_storage:/app/apps/api/storage
+      - api_logs:/app/logs
+    networks:
+      - backend
+    labels:
+      logging: 'promtail'
+      logging_service: 'ekos-api-worker'
+      logging_role: 'worker'
+    logging: *default-logging
+    healthcheck:
+      test: ['CMD', 'curl', '-fsS', 'http://localhost:4001/health/live']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 45s
+    # Longer than the API: a worker must be allowed to finish an in-flight
+    # workflow execution rather than abandon it half-applied.
+    stop_grace_period: 60s
+    deploy:
+      replicas: ${WORKER_REPLICAS:-2}
+      resources:
+        limits:
+          cpus: '${WORKER_CPU_LIMIT:-2}'
+          memory: ${WORKER_MEMORY_LIMIT:-1536M}
+        reservations:
+          memory: ${WORKER_MEMORY_RESERVATION:-512M}
+    security_opt:
+      - no-new-privileges:true
+
+  # ===========================================================================
+  # Python AI service (FastAPI): documents, RAG, search, graph, agents
+  # ===========================================================================
+  ai:
+    <<: *default-restart
+    image: ${REGISTRY:-ekos}/ekos-ai:${IMAGE_TAG:-latest}
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.ai.prod
+      args:
+        EMBEDDING_MODEL_PRELOAD: ${EMBEDDING_MODEL_PRELOAD:-}
+    # Replicated; see the note on the `api` service about container_name.
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      neo4j:
+        condition: service_healthy
+    env_file:
+      - .env.production
+    environment: &ai-env
+      APP_ENV: production
+      APP_VERSION: ${IMAGE_TAG:-1.0.0}
+      PROCESS_ROLE: ai
+      RUN_MIGRATIONS: 'true'
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      CELERY_BROKER_URL: redis://:${REDIS_PASSWORD}@redis:6379/1
+      CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD}@redis:6379/2
+      NEO4J_URI: bolt://neo4j:7687
+      NEO4J_USER: ${NEO4J_USER:-neo4j}
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD}
+      NEO4J_DATABASE: ${NEO4J_DATABASE:-neo4j}
+      CHROMA_PERSIST_DIRECTORY: /app/apps/ai/storage/chromadb
+      BM25_INDEX_CACHE_DIR: /app/apps/ai/storage/bm25_cache
+      LLM_PROVIDER: ${LLM_PROVIDER:-sambanova}
+      AGENT_LLM_PROVIDER: ${AGENT_LLM_PROVIDER:-sambanova}
+      OTEL_ENABLED: ${OTEL_ENABLED:-true}
+      OTEL_SERVICE_NAME: ekos-ai
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+    expose:
+      - '8000'
+    volumes:
+      - ai_storage:/app/apps/ai/storage
+    networks:
+      - backend
+    labels:
+      logging: 'promtail'
+      logging_service: 'ekos-ai'
+      logging_role: 'ai'
+    logging: *default-logging
+    healthcheck:
+      test: ['CMD', 'curl', '-fsS', 'http://localhost:8000/health']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      # Generous: loading the sentence-transformers model takes tens of seconds
+      # on cold start, and a shorter period would kill the container mid-load.
+      start_period: 180s
+    stop_grace_period: 30s
+    deploy:
+      replicas: ${AI_REPLICAS:-1}
+      resources:
+        limits:
+          cpus: '${AI_CPU_LIMIT:-4}'
+          # The embedding model alone holds roughly 1.5GB resident per replica.
+          memory: ${AI_MEMORY_LIMIT:-6G}
+        reservations:
+          memory: ${AI_MEMORY_RESERVATION:-2G}
+    security_opt:
+      - no-new-privileges:true
+
+  # ===========================================================================
+  # Python Celery worker: ingestion, chunking, embedding
+  # ===========================================================================
+  ai-worker:
+    <<: *default-restart
+    image: ${REGISTRY:-ekos}/ekos-ai:${IMAGE_TAG:-latest}
+    # Replicated; see the note on the `api` service about container_name.
+    command:
+      - celery
+      - -A
+      - workers.celery_app
+      - worker
+      - --loglevel=info
+      - --concurrency=${CELERY_CONCURRENCY:-2}
+      # Recycle a worker process after this many tasks. Guards against the slow
+      # memory growth that PyMuPDF/torch workloads accumulate over long runs.
+      - --max-tasks-per-child=${CELERY_MAX_TASKS_PER_CHILD:-50}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      ai:
+        condition: service_started
+    env_file:
+      - .env.production
+    environment:
+      <<: *ai-env
+      PROCESS_ROLE: ai-worker
+      # `ai` owns the Alembic migrations.
+      RUN_MIGRATIONS: 'false'
+      OTEL_SERVICE_NAME: ekos-ai-worker
+    volumes:
+      - ai_storage:/app/apps/ai/storage
+    networks:
+      - backend
+    labels:
+      logging: 'promtail'
+      logging_service: 'ekos-ai-worker'
+      logging_role: 'ai-worker'
+    logging: *default-logging
+    healthcheck:
+      # Celery has no HTTP surface, so ask the worker itself.
+      test: ['CMD-SHELL', 'celery -A workers.celery_app inspect ping -d celery@$$HOSTNAME || exit 1']
+      interval: 60s
+      timeout: 20s
+      retries: 3
+      start_period: 180s
+    stop_grace_period: 120s
+    deploy:
+      replicas: ${AI_WORKER_REPLICAS:-1}
+      resources:
+        limits:
+          cpus: '${AI_WORKER_CPU_LIMIT:-4}'
+          memory: ${AI_WORKER_MEMORY_LIMIT:-6G}
+        reservations:
+          memory: ${AI_WORKER_MEMORY_RESERVATION:-2G}
+    security_opt:
+      - no-new-privileges:true
+
+  # ===========================================================================
+  # PostgreSQL
+  # ===========================================================================
+  postgres:
+    <<: *default-restart
+    image: postgres:16-alpine
+    container_name: ekos-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      # scram-sha-256 rather than the default md5: md5 password hashing is
+      # deprecated and offline-crackable.
+      POSTGRES_INITDB_ARGS: '--auth-host=scram-sha-256 --data-checksums'
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+    # NOT published to the host. See note 2 in the header.
+    expose:
+      - '5432'
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      # WAL archive target for point-in-time recovery.
+      - postgres_wal:/var/lib/postgresql/wal_archive
+      - ./infrastructure/postgres/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+    command:
+      - postgres
+      - -c
+      - config_file=/etc/postgresql/postgresql.conf
+    networks:
+      - backend
+    labels:
+      logging: 'promtail'
+      logging_service: 'postgres'
+      logging_role: 'datastore'
+    logging: *default-logging
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    stop_grace_period: 60s
+    deploy:
+      resources:
+        limits:
+          cpus: '${POSTGRES_CPU_LIMIT:-4}'
+          memory: ${POSTGRES_MEMORY_LIMIT:-4G}
+        reservations:
+          memory: ${POSTGRES_MEMORY_RESERVATION:-1G}
+    # Postgres needs more than the default 64MB of shared memory for
+    # parallel query workers and large sorts.
+    shm_size: ${POSTGRES_SHM_SIZE:-512mb}
+    security_opt:
+      - no-new-privileges:true
+
+  # ===========================================================================
+  # Redis - cache (db 0), Celery broker/backend (db 1/2), BullMQ (db 3)
+  # ===========================================================================
+  redis:
+    <<: *default-restart
+    image: redis:7-alpine
+    container_name: ekos-redis
+    command:
+      - redis-server
+      - /usr/local/etc/redis/redis.conf
+      - --requirepass
+      - ${REDIS_PASSWORD}
+    expose:
+      - '6379'
+    volumes:
+      - redis_data:/data
+      - ./infrastructure/redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
+    networks:
+      - backend
+    labels:
+      logging: 'promtail'
+      logging_service: 'redis'
+      logging_role: 'datastore'
+    logging: *default-logging
+    healthcheck:
+      test: ['CMD-SHELL', 'redis-cli -a "$$REDIS_PASSWORD" ping | grep -q PONG']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    stop_grace_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: '${REDIS_CPU_LIMIT:-2}'
+          memory: ${REDIS_MEMORY_LIMIT:-2G}
+    sysctls:
+      # Prevents Redis's background save from failing under memory pressure and
+      # silences its startup warning about the backlog being clamped.
+      net.core.somaxconn: 1024
+    security_opt:
+      - no-new-privileges:true
+
+  # ===========================================================================
+  # Neo4j - knowledge graph (Phase 4)
+  # ===========================================================================
+  neo4j:
+    <<: *default-restart
+    image: neo4j:5.24-community
+    container_name: ekos-neo4j
+    environment:
+      NEO4J_AUTH: ${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD}
+      NEO4J_PLUGINS: '["apoc"]'
+      # Page cache is the dominant Neo4j performance lever: traversals hit disk
+      # once the graph stops fitting here.
+      NEO4J_server_memory_pagecache_size: ${NEO4J_PAGECACHE:-1G}
+      NEO4J_server_memory_heap_initial__size: ${NEO4J_HEAP:-1G}
+      NEO4J_server_memory_heap_max__size: ${NEO4J_HEAP:-1G}
+      # Native Prometheus endpoint on :2004, scraped by the `neo4j` job.
+      NEO4J_server_metrics_prometheus_enabled: 'true'
+      NEO4J_server_metrics_prometheus_endpoint: '0.0.0.0:2004'
+      NEO4J_server_metrics_jmx_enabled: 'true'
+      NEO4J_dbms_security_procedures_unrestricted: 'apoc.*'
+      NEO4J_dbms_security_procedures_allowlist: 'apoc.*'
+    expose:
+      - '7687'
+      - '7474'
+      - '2004'
+    volumes:
+      - neo4j_data:/data
+      - neo4j_logs:/logs
+      - neo4j_backups:/backups
+    networks:
+      - backend
+    labels:
+      logging: 'promtail'
+      logging_service: 'neo4j'
+      logging_role: 'datastore'
+    logging: *default-logging
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -q --spider http://localhost:7474 || exit 1']
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+    stop_grace_period: 60s
+    deploy:
+      resources:
+        limits:
+          cpus: '${NEO4J_CPU_LIMIT:-2}'
+          memory: ${NEO4J_MEMORY_LIMIT:-4G}
+        reservations:
+          memory: ${NEO4J_MEMORY_RESERVATION:-1G}
+    security_opt:
+      - no-new-privileges:true
+
+  # ===========================================================================
+  # ChromaDB (optional, profile: chroma-server)
+  #
+  # The AI service currently uses ChromaDB in EMBEDDED persistent mode - the
+  # index lives on the `ai_storage` volume and there is no server process. This
+  # service is provided for the migration to client/server mode (needed once
+  # AI_REPLICAS > 1, because an embedded index cannot be shared safely between
+  # processes). It is behind a profile so it does not start by default and
+  # cannot be mistaken for the active vector store.
+  #
+  #   docker compose -f docker-compose.prod.yml --profile chroma-server up -d
+  # ===========================================================================
+  chromadb:
+    <<: *default-restart
+    profiles: ['chroma-server']
+    image: chromadb/chroma:0.5.20
+    container_name: ekos-chromadb
+    environment:
+      IS_PERSISTENT: 'TRUE'
+      PERSIST_DIRECTORY: /chroma/chroma
+      ANONYMIZED_TELEMETRY: 'FALSE'
+      CHROMA_SERVER_AUTHN_PROVIDER: chromadb.auth.token_authn.TokenAuthenticationServerProvider
+      CHROMA_SERVER_AUTHN_CREDENTIALS: ${CHROMA_AUTH_TOKEN:-}
+    expose:
+      - '8000'
+    volumes:
+      - chromadb_data:/chroma/chroma
+    networks:
+      - backend
+    labels:
+      logging: 'promtail'
+      logging_service: 'chromadb'
+      logging_role: 'datastore'
+    logging: *default-logging
+    healthcheck:
+      test: ['CMD-SHELL', 'curl -fsS http://localhost:8000/api/v1/heartbeat || exit 1']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: '${CHROMA_CPU_LIMIT:-2}'
+          memory: ${CHROMA_MEMORY_LIMIT:-2G}
+    security_opt:
+      - no-new-privileges:true
+
+  # ===========================================================================
+  # Certbot (optional, profile: tls)
+  #
+  # Renews via the HTTP-01 challenge through the shared certbot_webroot volume,
+  # which the edge nginx serves at /.well-known/acme-challenge/. Runs a renewal
+  # check twice a day, which is the interval Let's Encrypt recommends: renewal
+  # only acts inside the last 30 days, so a fixed schedule is both safe and
+  # resilient to a missed run.
+  # ===========================================================================
+  certbot:
+    profiles: ['tls']
+    image: certbot/certbot:latest
+    container_name: ekos-certbot
+    volumes:
+      - nginx_ssl:/etc/letsencrypt
+      - certbot_webroot:/var/www/certbot
+    networks:
+      - backend
+    entrypoint: /bin/sh
+    command:
+      - -c
+      - |
+        trap exit TERM
+        while :; do
+          certbot renew --webroot --webroot-path=/var/www/certbot \
+            --deploy-hook "cp -L /etc/letsencrypt/live/${PRIMARY_DOMAIN}/fullchain.pem /etc/letsencrypt/live/ekos/fullchain.pem && \
+                           cp -L /etc/letsencrypt/live/${PRIMARY_DOMAIN}/privkey.pem  /etc/letsencrypt/live/ekos/privkey.pem && \
+                           cp -L /etc/letsencrypt/live/${PRIMARY_DOMAIN}/chain.pem    /etc/letsencrypt/live/ekos/chain.pem"
+          sleep 12h & wait $${!}
+        done
+    logging: *default-logging
+
+# =============================================================================
+# Networks
+# =============================================================================
+networks:
+  # Internet-facing. Only nginx joins it.
+  edge:
+    name: ekos-edge
+    driver: bridge
+
+  # Internal service-to-service traffic. `internal: false` because the API and
+  # AI services need egress for the LLM provider, SMTP and webhooks; the
+  # datastores are protected by not publishing ports rather than by isolating
+  # this network.
+  backend:
+    name: ekos-net
+    driver: bridge
+
+# =============================================================================
+# Volumes
+#
+# Named volumes rather than bind mounts: they survive `docker compose down`,
+# are backed up by infrastructure/backup/*.sh, and avoid host UID/GID mismatches
+# with the non-root container users.
+# =============================================================================
+volumes:
+  postgres_data:
+    name: ekos_postgres_data
+  postgres_wal:
+    name: ekos_postgres_wal
+  redis_data:
+    name: ekos_redis_data
+  neo4j_data:
+    name: ekos_neo4j_data
+  neo4j_logs:
+    name: ekos_neo4j_logs
+  neo4j_backups:
+    name: ekos_neo4j_backups
+  chromadb_data:
+    name: ekos_chromadb_data
+  ai_storage:
+    name: ekos_ai_storage
+  api_storage:
+    name: ekos_api_storage
+  api_logs:
+    name: ekos_api_logs
+  nginx_ssl:
+    name: ekos_nginx_ssl
+  nginx_cache:
+    name: ekos_nginx_cache
+  certbot_webroot:
+    name: ekos_certbot_webroot

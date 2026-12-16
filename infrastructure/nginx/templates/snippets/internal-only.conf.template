@@ -1,0 +1,23 @@
+# =============================================================================
+# Access control for operational endpoints (/metrics, /nginx_status)
+#
+# Allows the Docker bridge/overlay ranges plus any operator CIDRs supplied in
+# METRICS_ALLOW_CIDR, then denies everything else. Prometheus scrapes these
+# through the compose network, so the private ranges below cover the normal
+# deployment; add your VPN/bastion CIDR for human access.
+# =============================================================================
+
+allow 127.0.0.1;
+allow ::1;
+
+# RFC1918 - covers Docker's default bridge (172.17/16), user-defined networks
+# and typical VPC subnets.
+allow 10.0.0.0/8;
+allow 172.16.0.0/12;
+allow 192.168.0.0/16;
+
+# Operator-supplied allowlist (single CIDR; repeat this file's pattern or use a
+# geo/map block if you need several).
+allow ${METRICS_ALLOW_CIDR};
+
+deny all;

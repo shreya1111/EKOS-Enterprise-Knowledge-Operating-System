@@ -1,0 +1,49 @@
+# =============================================================================
+# Security response headers
+#
+# The Node API also sets headers via Helmet. Setting them here too means the
+# SPA (served by nginx, which never passes through Helmet) is covered, and the
+# edge remains the last word for browser-facing policy.
+#
+# `always` is required so headers are still emitted on 4xx/5xx responses.
+# =============================================================================
+
+# Force HTTPS for two years including subdomains. Only safe once every
+# subdomain genuinely serves TLS - a wrong `includeSubDomains` is not something
+# a browser lets you take back before max-age expires.
+add_header Strict-Transport-Security "max-age=63072000; includeSubDomains; preload" always;
+
+# Block MIME sniffing (turns a user-uploaded "image" into a script otherwise).
+add_header X-Content-Type-Options "nosniff" always;
+
+# Legacy clickjacking defence; CSP frame-ancestors below is the modern control.
+add_header X-Frame-Options "SAMEORIGIN" always;
+
+# Send the origin only on cross-origin navigations: keeps document ids and
+# search terms out of third-party referrer logs.
+add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
+# Deny device APIs the platform does not use.
+add_header Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), magnetometer=(), gyroscope=(), accelerometer=()" always;
+
+# Cross-origin isolation. `same-origin` on COOP severs window references from
+# other origins; CORP prevents this app's resources being embedded elsewhere.
+add_header Cross-Origin-Opener-Policy "same-origin" always;
+add_header Cross-Origin-Resource-Policy "same-origin" always;
+
+# -----------------------------------------------------------------------------
+# Content Security Policy
+#
+# 'unsafe-inline' on style-src is required by the Tailwind/React runtime and by
+# recharts/reactflow, which set element styles programmatically. script-src has
+# no 'unsafe-inline' or 'unsafe-eval': the Vite production build emits external
+# hashed bundles only.
+#
+# connect-src covers same-origin XHR plus the configured extra origins (set
+# CSP_CONNECT_EXTRA to '' when the SPA talks only to its own origin).
+# -----------------------------------------------------------------------------
+add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ${CSP_CONNECT_EXTRA}; worker-src 'self' blob:; media-src 'self' blob:; object-src 'none'; frame-src 'none'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests" always;
+
+# Do not leak the upstream stack.
+proxy_hide_header X-Powered-By;
+proxy_hide_header Server;

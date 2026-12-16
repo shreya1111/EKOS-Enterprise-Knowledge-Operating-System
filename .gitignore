@@ -27,6 +27,16 @@ yarn-error.log*
 .env.test.local
 .env.production.local
 
+# Phase 6: production environment file.
+#
+# This holds every credential in the system in plaintext. The `.env` pattern above
+# does NOT match `.env.production`, so it must be listed explicitly - and it is
+# listed before the `!*.example` negation so the template still gets committed.
+.env.production
+.env.staging
+.env.*.bak.*
+!.env.production.example
+
 # Turbo
 .turbo
 
@@ -42,4 +52,55 @@ docker-compose.override.yml
 # Database
 *.db
 *.db-journal
-prisma/migrations/*/migration.sql
+
+# NOTE: an earlier `prisma/migrations/*/migration.sql` entry was removed here.
+# It was root-anchored so it never actually matched
+# apps/api/prisma/migrations/..., but it read as though migrations were ignored.
+# Migration SQL MUST be committed - `prisma migrate deploy` in the container
+# entrypoint replays these exact files, and this schema is co-owned with Alembic,
+# so a missing migration cannot be regenerated safely.
+
+# =============================================================================
+# Phase 6: Production Deployment & DevOps
+# =============================================================================
+
+# TLS material and any other key/certificate files.
+*.key
+*.p12
+*.pfx
+infrastructure/nginx/ssl/
+infrastructure/**/certs/
+
+# Rendered monitoring configuration. Generated from templates by
+# render-monitoring-config.sh; `secrets/` contains live webhook URLs and the SMTP
+# password.
+infrastructure/monitoring/generated/
+
+# Local deploy state: which tag is live on this host.
+infrastructure/scripts/.releases
+
+# Backups. Never commit these - they contain full document text and password
+# hashes.
+backups/
+/var/backups/
+*.dump
+*.dump.gz
+*.sha256
+*.age
+*.gpg
+
+# Load test output.
+load-test-results/
+
+# Docker/compose local overrides (already covered above for the root file).
+docker-compose.override.yaml
+
+/apps/ai/storage/documents/
+/apps/ai/*.db
+/apps/ai/.coverage
+/apps/ai/htmlcov/
+/apps/ai/venv/
+*.log
+
+__pycache__/
+*.pyc

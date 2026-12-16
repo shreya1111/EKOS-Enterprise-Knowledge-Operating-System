@@ -1,0 +1,137 @@
+# =============================================================================
+# EKOS recording rules (Phase 6)
+#
+# Pre-computes the expressions that dashboards and alerts share. Two reasons
+# this is worth the extra series:
+#   1. `histogram_quantile` over a 5m rate across every route is expensive; a
+#      dashboard with eight panels would recompute it eight times per refresh.
+#   2. Alert rules and dashboards then read the SAME series, so a graph can never
+#      disagree with the alert that paged you.
+# =============================================================================
+
+groups:
+  # ---------------------------------------------------------------------------
+  - name: ekos_http_slis
+    interval: 30s
+    rules:
+      # --- Node API -------------------------------------------------------
+      - record: ekos:api_request_rate:5m
+        expr: sum(rate(ekos_http_requests_total[5m]))
+
+      - record: ekos:api_error_rate:5m
+        expr: sum(rate(ekos_http_requests_total{status_class="5xx"}[5m]))
+
+      # Availability SLI. `clamp_min` on the denominator avoids 0/0 producing
+      # NaN on an idle system, which would otherwise make the "error budget
+      # exhausted" alert flap during quiet periods.
+      - record: ekos:api_error_ratio:5m
+        expr: |
+          sum(rate(ekos_http_requests_total{status_class="5xx"}[5m]))
+          /
+          clamp_min(sum(rate(ekos_http_requests_total[5m])), 0.001)
+
+      - record: ekos:api_latency_p50:5m
+        expr: histogram_quantile(0.50, sum by (le) (rate(ekos_http_request_duration_seconds_bucket[5m])))
+
+      - record: ekos:api_latency_p95:5m
+        expr: histogram_quantile(0.95, sum by (le) (rate(ekos_http_request_duration_seconds_bucket[5m])))
+
+      - record: ekos:api_latency_p99:5m
+        expr: histogram_quantile(0.99, sum by (le) (rate(ekos_http_request_duration_seconds_bucket[5m])))
+
+      # Per-route p95, used by the "slowest endpoints" table.
+      - record: ekos:api_route_latency_p95:5m
+        expr: histogram_quantile(0.95, sum by (le, route, method) (rate(ekos_http_request_duration_seconds_bucket[5m])))
+
+      # --- Python AI service ----------------------------------------------
+      - record: ekos:ai_request_rate:5m
+        expr: sum(rate(ekos_ai_http_requests_total[5m]))
+
+      - record: ekos:ai_error_ratio:5m
+        expr: |
+          sum(rate(ekos_ai_http_requests_total{status_class="5xx"}[5m]))
+          /
+          clamp_min(sum(rate(ekos_ai_http_requests_total[5m])), 0.001)
+
+      - record: ekos:ai_latency_p95:5m
+        expr: histogram_quantile(0.95, sum by (le) (rate(ekos_ai_http_request_duration_seconds_bucket[5m])))
+
+      - record: ekos:ai_route_latency_p95:5m
+        expr: histogram_quantile(0.95, sum by (le, route) (rate(ekos_ai_http_request_duration_seconds_bucket[5m])))
+
+  # ---------------------------------------------------------------------------
+  - name: ekos_llm_slis
+    interval: 30s
+    rules:
+      - record: ekos:llm_request_rate:5m
+        expr: sum by (provider, model) (rate(ekos_ai_llm_requests_total[5m]))
+
+      - record: ekos:llm_error_ratio:5m
+        expr: |
+          sum by (provider) (rate(ekos_ai_llm_requests_total{outcome!="success"}[5m]))
+          /
+          clamp_min(sum by (provider) (rate(ekos_ai_llm_requests_total[5m])), 0.001)
+
+      - record: ekos:llm_latency_p95:5m
+        expr: histogram_quantile(0.95, sum by (le, provider, model) (rate(ekos_ai_llm_request_duration_seconds_bucket[5m])))
+
+      # Token burn rate per hour - the input to cost forecasting and to the
+      # budget alert.
+      - record: ekos:llm_tokens_per_hour
+        expr: sum by (provider, model, direction) (rate(ekos_ai_llm_tokens_total[1h])) * 3600
+
+  # ---------------------------------------------------------------------------
+  - name: ekos_queue_slis
+    interval: 30s
+    rules:
+      # `max by (queue)` not `sum`: every replica reports the same Redis-sourced
+      # depth, so summing would multiply the true value by the replica count.
+      - record: ekos:queue_depth
+        expr: max by (queue) (ekos_queue_jobs{state="waiting"})
+
+      - record: ekos:queue_active
+        expr: max by (queue) (ekos_queue_jobs{state="active"})
+
+      - record: ekos:queue_oldest_job_age
+        expr: max by (queue) (ekos_queue_oldest_waiting_job_age_seconds)
+
+      - record: ekos:queue_failure_rate:15m
+        expr: sum by (queue) (rate(ekos_queue_jobs{state="failed"}[15m]))
+
+      - record: ekos:queue_workers
+        expr: max by (queue) (ekos_queue_workers_active)
+
+  # ---------------------------------------------------------------------------
+  - name: ekos_resource_slis
+    interval: 30s
+    rules:
+      # Container CPU as a fraction of one core. Divide by the container's CPU
+      # limit in the dashboard to get "percent of quota".
+      - record: ekos:container_cpu_cores
+        expr: sum by (name) (rate(container_cpu_usage_seconds_total{name!=""}[5m]))
+
+      - record: ekos:container_memory_bytes
+        expr: sum by (name) (container_memory_working_set_bytes{name!=""})
+
+      # Working set against the container's own limit. Reported only where a
+      # limit exists (spec > 0), since unlimited containers have no meaningful
+      # utilisation ratio.
+      - record: ekos:container_memory_utilisation
+        expr: |
+          sum by (name) (container_memory_working_set_bytes{name!=""})
+          /
+          sum by (name) (container_spec_memory_limit_bytes{name!=""} > 0)
+
+      - record: ekos:host_cpu_utilisation
+        expr: 1 - avg(rate(node_cpu_seconds_total{mode="idle"}[5m]))
+
+      - record: ekos:host_memory_utilisation
+        expr: 1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)
+
+      - record: ekos:host_disk_utilisation
+        expr: |
+          1 - (
+            node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"}
+            /
+            node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"}
+          )

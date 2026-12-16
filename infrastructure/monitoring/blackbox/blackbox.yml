@@ -1,0 +1,113 @@
+# =============================================================================
+# EKOS Blackbox Exporter modules (Phase 6)
+#
+# Black-box probes answer a question white-box metrics cannot: "can something
+# outside the process actually reach it?" A service can export perfectly healthy
+# metrics while its listener is unreachable, its TLS is expired, or NGINX is
+# routing to the wrong upstream.
+# =============================================================================
+
+modules:
+  # ---------------------------------------------------------------------------
+  # Plain HTTP health probe over the container network.
+  # ---------------------------------------------------------------------------
+  http_2xx:
+    prober: http
+    timeout: 10s
+    http:
+      valid_status_codes: [] # empty means "any 2xx"
+      valid_http_versions: ['HTTP/1.1', 'HTTP/2.0']
+      method: GET
+      follow_redirects: false
+      # IPv4 only: Docker's embedded DNS may return an AAAA record for a service
+      # that is not listening on IPv6, which produces confusing probe failures.
+      preferred_ip_protocol: ip4
+      ip_protocol_fallback: false
+      headers:
+        User-Agent: ekos-blackbox-exporter/1.0
+
+  # ---------------------------------------------------------------------------
+  # Readiness probe. 503 is an expected, meaningful response from /health/ready,
+  # so both 200 and 503 count as "the endpoint answered"; the alert rule inspects
+  # the status code rather than probe_success alone.
+  # ---------------------------------------------------------------------------
+  http_readiness:
+    prober: http
+    timeout: 15s
+    http:
+      valid_status_codes: [200, 503]
+      method: GET
+      preferred_ip_protocol: ip4
+      ip_protocol_fallback: false
+      fail_if_body_not_matches_regexp:
+        - '"status"'
+
+  # ---------------------------------------------------------------------------
+  # Public HTTPS probe, from the outside in: exercises TLS, the edge config and
+  # the full proxy chain in one check.
+  # ---------------------------------------------------------------------------
+  https_2xx:
+    prober: http
+    timeout: 15s
+    http:
+      valid_status_codes: []
+      method: GET
+      follow_redirects: true
+      preferred_ip_protocol: ip4
+      tls_config:
+        insecure_skip_verify: false
+
+  # ---------------------------------------------------------------------------
+  # TLS expiry check.
+  #
+  # Verification is skipped deliberately: the metric being collected is
+  # probe_ssl_earliest_cert_expiry, which is returned regardless of trust chain
+  # validity. That keeps the expiry alert working against the self-signed
+  # bootstrap certificate and against internal CAs, instead of failing for a
+  # reason unrelated to expiry.
+  # ---------------------------------------------------------------------------
+  tls_connect:
+    prober: tcp
+    timeout: 10s
+    tcp:
+      tls: true
+      preferred_ip_protocol: ip4
+      tls_config:
+        insecure_skip_verify: true
+
+  # ---------------------------------------------------------------------------
+  # Raw TCP reachability for datastores that speak no HTTP.
+  # ---------------------------------------------------------------------------
+  tcp_connect:
+    prober: tcp
+    timeout: 5s
+    tcp:
+      preferred_ip_protocol: ip4
+
+  # Postgres startup-message handshake: confirms the server is actually accepting
+  # protocol traffic, not just that the port is bound.
+  postgres_banner:
+    prober: tcp
+    timeout: 5s
+    tcp:
+      preferred_ip_protocol: ip4
+      query_response:
+        - expect: '^.'
+
+  # Redis PING/PONG: proves the server can execute a command, which a bare TCP
+  # connect does not (a loading or blocked Redis still accepts connections).
+  redis_ping:
+    prober: tcp
+    timeout: 5s
+    tcp:
+      preferred_ip_protocol: ip4
+      query_response:
+        - send: 'PING'
+        - expect: '^\+PONG'
+
+  # ICMP, for host-level reachability checks. Requires NET_RAW on the container.
+  icmp_ping:
+    prober: icmp
+    timeout: 5s
+    icmp:
+      preferred_ip_protocol: ip4

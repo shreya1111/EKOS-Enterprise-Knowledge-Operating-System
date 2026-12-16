@@ -3,13 +3,14 @@ import { useNavigate } from 'react-router-dom';
 import { api } from '@/lib/api';
 import { useAuthStore } from '@/stores/authStore';
 import { useOrganizationStore } from '@/stores/organizationStore';
-import { LoginRequest, RegisterRequest, ApiResponse, User } from '@ekos/types';
+import { LoginRequest, RegisterRequest, ApiResponse, User, Organization } from '@ekos/types';
 
 export function useAuth() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { setAuth, clearAuth, user, isAuthenticated } = useAuthStore();
-  const { clearOrganization } = useOrganizationStore();
+  const { clearOrganization, setCurrentOrganization, setOrganizations, currentOrganization } =
+    useOrganizationStore();
 
   const loginMutation = useMutation({
     mutationFn: async (data: LoginRequest) => {
@@ -19,9 +20,39 @@ export function useAuth() {
       );
       return response.data;
     },
-    onSuccess: (data) => {
+    onSuccess: async (data) => {
       if (data.data) {
         setAuth(data.data.user, data.data.accessToken);
+
+        try {
+          const response = await api.get<
+            ApiResponse<{
+              organizations: Array<
+                | Organization
+                | { organization?: Organization; id?: string; name?: string; organizationId?: string }
+              >;
+            }>
+          >('/organizations');
+          const rawOrganizations = response.data.data?.organizations ?? [];
+          const organizations = rawOrganizations
+            .map((entry) => {
+              const org = 'organization' in entry && entry.organization ? entry.organization : entry;
+              return {
+                ...org,
+                id: (org as { organizationId?: string; id?: string }).organizationId || org.id,
+              } as Organization;
+            })
+            .filter((org): org is Organization => Boolean(org?.id && org?.name));
+
+          setOrganizations(organizations);
+
+          if (organizations.length > 0) {
+            setCurrentOrganization(organizations[0]);
+          }
+        } catch (error) {
+          console.warn('Failed to load organizations after login', error);
+        }
+
         navigate('/dashboard');
       }
     },
@@ -35,9 +66,39 @@ export function useAuth() {
       );
       return response.data;
     },
-    onSuccess: (data) => {
+    onSuccess: async (data) => {
       if (data.data) {
         setAuth(data.data.user, data.data.accessToken);
+
+        try {
+          const response = await api.get<
+            ApiResponse<{
+              organizations: Array<
+                | Organization
+                | { organization?: Organization; id?: string; name?: string; organizationId?: string }
+              >;
+            }>
+          >('/organizations');
+          const rawOrganizations = response.data.data?.organizations ?? [];
+          const organizations = rawOrganizations
+            .map((entry) => {
+              const org = 'organization' in entry && entry.organization ? entry.organization : entry;
+              return {
+                ...org,
+                id: (org as { organizationId?: string; id?: string }).organizationId || org.id,
+              } as Organization;
+            })
+            .filter((org): org is Organization => Boolean(org?.id && org?.name));
+
+          setOrganizations(organizations);
+
+          if (organizations.length > 0) {
+            setCurrentOrganization(organizations[0]);
+          }
+        } catch (error) {
+          console.warn('Failed to load organizations after register', error);
+        }
+
         navigate('/dashboard');
       }
     },
@@ -64,6 +125,40 @@ export function useAuth() {
     enabled: isAuthenticated,
   });
 
+  const organizationsQuery = useQuery({
+    queryKey: ['organizations'],
+    queryFn: async () => {
+      const response = await api.get<
+        ApiResponse<{
+          organizations: Array<
+            | Organization
+            | { organization?: Organization; id?: string; name?: string; organizationId?: string }
+          >;
+        }>
+      >('/organizations');
+
+      const rawOrganizations = response.data.data?.organizations ?? [];
+      const organizations = rawOrganizations
+        .map((entry) => {
+          const org = 'organization' in entry && entry.organization ? entry.organization : entry;
+          return {
+            ...org,
+            id: (org as { organizationId?: string; id?: string }).organizationId || org.id,
+          } as Organization;
+        })
+        .filter((org): org is Organization => Boolean(org?.id && org?.name));
+
+      setOrganizations(organizations);
+
+      if (organizations.length > 0 && !currentOrganization) {
+        setCurrentOrganization(organizations[0]);
+      }
+
+      return organizations;
+    },
+    enabled: isAuthenticated,
+  });
+
   return {
     user,
     isAuthenticated,
@@ -75,5 +170,6 @@ export function useAuth() {
     loginError: loginMutation.error,
     registerError: registerMutation.error,
     meQuery,
+    organizationsQuery,
   };
 }

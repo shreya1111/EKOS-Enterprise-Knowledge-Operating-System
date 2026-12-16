@@ -1,0 +1,187 @@
+# =============================================================================
+# EKOS edge NGINX - main configuration
+#
+# Role: single public entrypoint. Terminates TLS, enforces rate limits and
+# security headers, compresses responses, caches static assets, and load
+# balances across API / AI / web replicas.
+#
+# Mounted read-only at /etc/nginx/nginx.conf by docker-compose.prod.yml.
+# Server blocks live in conf.d/, reusable fragments in snippets/.
+# =============================================================================
+
+user  nginx;
+
+# `auto` matches the container's visible CPU count. Under a CPU quota, pin this
+# to the quota (e.g. 2) so nginx does not oversubscribe worker processes.
+worker_processes  ${NGINX_WORKER_PROCESSES};
+
+error_log  /var/log/nginx/error.log  warn;
+pid        /var/run/nginx.pid;
+
+# Must be >= worker_connections * 2 (one fd for client, one for upstream).
+worker_rlimit_nofile 65535;
+
+events {
+    worker_connections  ${NGINX_WORKER_CONNECTIONS};
+    multi_accept        on;
+    use                 epoll;
+}
+
+http {
+    include       /etc/nginx/mime.types;
+    default_type  application/octet-stream;
+
+    # -------------------------------------------------------------------------
+    # Logging
+    #
+    # `json_combined` is what Promtail scrapes into Loki - structured fields
+    # avoid regex parsing and keep label cardinality predictable.
+    # -------------------------------------------------------------------------
+    log_format json_combined escape=json
+      '{'
+        '"time":"$time_iso8601",'
+        '"remote_addr":"$remote_addr",'
+        '"request_id":"$request_id",'
+        '"method":"$request_method",'
+        '"uri":"$request_uri",'
+        '"status":$status,'
+        '"body_bytes":$body_bytes_sent,'
+        '"request_time":$request_time,'
+        '"upstream_addr":"$upstream_addr",'
+        '"upstream_status":"$upstream_status",'
+        '"upstream_response_time":"$upstream_response_time",'
+        '"upstream_cache_status":"$upstream_cache_status",'
+        '"referrer":"$http_referer",'
+        '"user_agent":"$http_user_agent",'
+        '"host":"$host",'
+        '"scheme":"$scheme",'
+        '"service":"nginx"'
+      '}';
+
+    access_log  /var/log/nginx/access.log  json_combined;
+
+    # -------------------------------------------------------------------------
+    # Core transfer tuning
+    # -------------------------------------------------------------------------
+    sendfile            on;
+    tcp_nopush          on;
+    tcp_nodelay         on;
+    server_tokens       off;   # do not advertise the nginx version
+    keepalive_timeout   ${NGINX_KEEPALIVE_TIMEOUT};
+    keepalive_requests  1000;
+    reset_timedout_connection on;
+
+    types_hash_max_size     4096;
+    server_names_hash_bucket_size 128;
+
+    # Document upload ceiling. Must be >= the API's own body limit (10mb in
+    # apps/api/src/server.ts) or large uploads fail at the edge with 413.
+    client_max_body_size    ${NGINX_CLIENT_MAX_BODY_SIZE};
+    client_body_buffer_size 256k;
+    client_header_timeout   30s;
+    client_body_timeout     ${NGINX_CLIENT_BODY_TIMEOUT};
+    send_timeout            ${NGINX_SEND_TIMEOUT};
+    large_client_header_buffers 4 16k;
+
+    # -------------------------------------------------------------------------
+    # Compression
+    # -------------------------------------------------------------------------
+    gzip              on;
+    gzip_vary         on;
+    gzip_proxied      any;
+    gzip_comp_level   6;
+    gzip_min_length   1024;
+    gzip_disable      "msie6";
+    gzip_types
+        application/atom+xml
+        application/geo+json
+        application/javascript
+        application/x-javascript
+        application/json
+        application/ld+json
+        application/manifest+json
+        application/rdf+xml
+        application/rss+xml
+        application/vnd.ms-fontobject
+        application/wasm
+        application/x-web-app-manifest+json
+        application/xhtml+xml
+        application/xml
+        font/eot
+        font/otf
+        font/ttf
+        image/bmp
+        image/svg+xml
+        text/cache-manifest
+        text/calendar
+        text/css
+        text/javascript
+        text/markdown
+        text/plain
+        text/xml
+        text/vcard
+        text/vnd.rim.location.xloc
+        text/vtt
+        text/x-component
+        text/x-cross-domain-policy;
+
+    # Brotli: not compiled into the stock nginx:alpine image. To enable, switch
+    # the image to one bundling ngx_brotli and uncomment the include below.
+    # include /etc/nginx/snippets/brotli.conf;
+
+    # -------------------------------------------------------------------------
+    # Proxy cache zones
+    #
+    # `static_cache`  - hashed Vite bundles, safe to cache aggressively.
+    # `api_cache`     - opt-in per-location only; never enabled on
+    #                   authenticated or mutating routes.
+    # -------------------------------------------------------------------------
+    proxy_cache_path /var/cache/nginx/static
+                     levels=1:2
+                     keys_zone=static_cache:20m
+                     max_size=2g
+                     inactive=30d
+                     use_temp_path=off;
+
+    proxy_cache_path /var/cache/nginx/api
+                     levels=1:2
+                     keys_zone=api_cache:10m
+                     max_size=512m
+                     inactive=10m
+                     use_temp_path=off;
+
+    # Collapse duplicate concurrent misses into one upstream request and keep
+    # serving the stale entry while it refreshes.
+    proxy_cache_lock         on;
+    proxy_cache_lock_timeout 10s;
+    proxy_cache_use_stale    error timeout updating http_500 http_502 http_503 http_504;
+    proxy_cache_background_update on;
+    proxy_cache_revalidate   on;
+
+    # -------------------------------------------------------------------------
+    # Rate limiting
+    #
+    # Separate zones by cost profile. $binary_remote_addr is the real client IP
+    # only because `set_real_ip_from` + `real_ip_header` are configured in
+    # snippets/real-ip.conf - without that every request would key on the LB.
+    # -------------------------------------------------------------------------
+    include /etc/nginx/snippets/real-ip.conf;
+
+    limit_req_zone $binary_remote_addr zone=general_limit:20m  rate=${RATE_LIMIT_GENERAL};
+    limit_req_zone $binary_remote_addr zone=api_limit:20m      rate=${RATE_LIMIT_API};
+    limit_req_zone $binary_remote_addr zone=auth_limit:10m     rate=${RATE_LIMIT_AUTH};
+    limit_req_zone $binary_remote_addr zone=ai_limit:10m       rate=${RATE_LIMIT_AI};
+    limit_req_zone $binary_remote_addr zone=upload_limit:10m   rate=${RATE_LIMIT_UPLOAD};
+    limit_req_zone $binary_remote_addr zone=webhook_limit:10m  rate=${RATE_LIMIT_WEBHOOK};
+
+    limit_req_status 429;
+    limit_conn_status 429;
+
+    # Cap simultaneous connections per client to blunt slowloris-style abuse.
+    limit_conn_zone $binary_remote_addr zone=conn_per_ip:20m;
+
+    # -------------------------------------------------------------------------
+    # Upstream definitions and server blocks
+    # -------------------------------------------------------------------------
+    include /etc/nginx/conf.d/*.conf;
+}

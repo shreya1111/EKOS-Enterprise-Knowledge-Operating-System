@@ -20,6 +20,7 @@ router.get('/:id', organizationController.getById);
 
 // Organization-specific routes
 router.use('/:id', requireOrganization);
+
 router.put(
   '/:id',
   requireRole('owner', 'admin'),
@@ -27,6 +28,7 @@ router.put(
   organizationController.update
 );
 router.delete('/:id', requireRole('owner'), organizationController.delete);
+
 router.post(
   '/:id/invite',
   requireRole('owner', 'admin', 'manager'),

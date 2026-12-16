@@ -21,16 +21,21 @@
     "docker:build": "docker-compose build"
   },
   "devDependencies": {
-    "@typescript-eslint/eslint-plugin": "^6.19.0",
-    "@typescript-eslint/parser": "^6.19.0",
+    "@typescript-eslint/eslint-plugin": "^8.63.0",
+    "@typescript-eslint/parser": "^8.63.0",
     "eslint": "^8.56.0",
     "eslint-config-prettier": "^9.1.0",
     "prettier": "^3.2.5",
     "rimraf": "^5.0.10",
-    "turbo": "^1.12.5"
+    "turbo": "^2.10.4"
   },
   "engines": {
     "node": ">=18.0.0",
     "npm": ">=9.0.0"
+  },
+  "packageManager": "npm@9.0.0",
+  "dependencies": {
+    "vite": "8.1.4",
+    "vitest": "4.1.10"
   }
 }

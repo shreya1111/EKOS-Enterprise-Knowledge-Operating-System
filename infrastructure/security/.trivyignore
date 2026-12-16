@@ -1,0 +1,60 @@
+# =============================================================================
+# EKOS - Trivy ignore list (Phase 6)
+#
+# Every entry must state WHY it is ignored and, where relevant, when it should be
+# revisited. An unexplained ignore is indistinguishable from a hidden risk, and it
+# is the reason ignore files become permanent.
+#
+# Only ignore a finding when it is genuinely inapplicable to this deployment.
+# A fixable vulnerability should be fixed, not listed here.
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Misconfiguration checks that conflict with deliberate design decisions
+# -----------------------------------------------------------------------------
+
+# AVD-DS-0002 "Image user should not be root"
+# Applies to docker/Dockerfile.{api,web,ai} - the DEVELOPMENT images, which bind
+# mount the host source tree and need matching write access. Every PRODUCTION
+# image (infrastructure/docker/*.prod) runs as a non-root user, and security.yml
+# asserts that with an explicit docker inspect check.
+AVD-DS-0002
+
+# AVD-DS-0026 "No HEALTHCHECK defined"
+# The development Dockerfiles have no healthcheck by design; compose in
+# development does not gate on health. All production images define one.
+AVD-DS-0026
+
+# AVD-DS-0001 "':latest' tag used"
+# Applies to the certbot container, which is intentionally tracked at latest: an
+# ACME client that falls behind stops being able to renew certificates, and it
+# holds no persistent state of its own. Every other image is version-pinned.
+AVD-DS-0001
+
+# -----------------------------------------------------------------------------
+# Compose / container runtime checks
+# -----------------------------------------------------------------------------
+
+# cAdvisor requires privileged mode to read cgroup, device and namespace stats
+# from the host. There is no reduced-capability configuration that still produces
+# per-container metrics, and without it the "which service consumed the memory?"
+# question is unanswerable. Scoped to the monitoring stack only.
+AVD-DS-0027
+
+# -----------------------------------------------------------------------------
+# Notes on findings that are deliberately NOT ignored
+# -----------------------------------------------------------------------------
+#
+# * Promtail's Docker socket mount is a real, accepted risk and is documented
+#   inline in docker-compose.monitoring.yml, including the docker-socket-proxy
+#   alternative. It is left visible in scan output on purpose so that each
+#   reviewer re-evaluates it rather than inheriting a silent exception.
+#
+# * Unfixed base-image CVEs are handled with `ignore-unfixed: true` in the
+#   workflow rather than being listed here. Enumerating them would mean editing
+#   this file every time an upstream advisory is published, and stale entries
+#   would silently suppress the fix once one ships.
+#
+# * No vulnerability IDs (CVE-*) are listed. A CVE with an available fix should be
+#   fixed by bumping the dependency; suppressing it here would hide it from every
+#   future scan with no expiry.

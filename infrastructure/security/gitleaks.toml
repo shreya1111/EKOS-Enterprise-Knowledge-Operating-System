@@ -1,0 +1,130 @@
+# =============================================================================
+# EKOS - Gitleaks configuration (Phase 6)
+#
+# Extends the upstream default ruleset (which already covers AWS keys, GitHub
+# tokens, private keys, Slack webhooks and so on) and adds rules for the
+# credentials specific to this platform.
+#
+# Allowlists are deliberately narrow. A broad allowlist such as `.*example.*`
+# would also silence a real leak in a file that happens to have "example" in its
+# path, which is exactly how secret scanning quietly stops working.
+# =============================================================================
+
+title = "EKOS Gitleaks configuration"
+
+[extend]
+useDefault = true
+
+# -----------------------------------------------------------------------------
+# SambaNova API key - the platform's only LLM credential
+# -----------------------------------------------------------------------------
+[[rules]]
+id = "ekos-sambanova-api-key"
+description = "SambaNova API key"
+# Matches an assignment of a long opaque token, but not the CHANGE_ME placeholder
+# or an empty value.
+regex = '''(?i)sambanova[_-]?api[_-]?key["'\s:=]+([a-z0-9\-_]{20,})'''
+tags = ["key", "llm", "sambanova"]
+[rules.allowlist]
+regexes = [
+  '''CHANGE_ME''',
+  '''SAMBANOVA_API_KEY=\s*$''',
+  '''SAMBANOVA_API_KEY=\$\{''',           # compose variable interpolation
+  '''secrets\.SAMBANOVA_API_KEY''',       # GitHub Actions secret reference
+]
+
+# -----------------------------------------------------------------------------
+# JWT signing secrets
+# -----------------------------------------------------------------------------
+[[rules]]
+id = "ekos-jwt-secret"
+description = "JWT signing secret"
+regex = '''(?i)jwt[_-]?(refresh[_-]?)?secret["'\s:=]+([a-z0-9\-_+/=]{24,})'''
+tags = ["secret", "jwt"]
+[rules.allowlist]
+regexes = [
+  '''CHANGE_ME''',
+  '''JWT_SECRET=\s*$''',
+  '''\$\{JWT''',
+  # CI uses fixed, obviously-fake values; they sign nothing that exists outside
+  # the ephemeral runner.
+  '''ci-only-jwt-secret-not-used-in-production''',
+  '''ci-only-refresh-secret-not-used-in-production''',
+  '''your-super-secret-jwt-key-change-in-production''',
+  '''your-super-secret-refresh-key-change-in-production''',
+]
+
+# -----------------------------------------------------------------------------
+# Database and datastore passwords
+# -----------------------------------------------------------------------------
+[[rules]]
+id = "ekos-datastore-password"
+description = "Postgres/Redis/Neo4j password"
+regex = '''(?i)(postgres|redis|neo4j)[_-]?password["'\s:=]+([^\s"'$\{][^\s"']{7,})'''
+tags = ["password", "datastore"]
+[rules.allowlist]
+regexes = [
+  '''CHANGE_ME''',
+  '''\$\{''',                    # variable interpolation
+  '''ekos_dev_password''',       # development compose default, not a real secret
+  '''ekos_ci_password''',        # CI service container credential
+]
+
+# -----------------------------------------------------------------------------
+# Postgres connection URLs with embedded credentials
+# -----------------------------------------------------------------------------
+[[rules]]
+id = "ekos-database-url"
+description = "Database URL containing a password"
+regex = '''postgresql://[a-z0-9_]+:([^@\s$\{][^@\s]{7,})@'''
+tags = ["password", "connection-string"]
+[rules.allowlist]
+regexes = [
+  '''ekos_dev_password''',
+  '''ekos_ci_password''',
+  '''\$\{POSTGRES_PASSWORD\}''',
+  '''CHANGE_ME''',
+]
+
+# -----------------------------------------------------------------------------
+# Webhook URLs (Slack/Teams/pager) - these are bearer credentials in URL form
+# -----------------------------------------------------------------------------
+[[rules]]
+id = "ekos-webhook-url"
+description = "Slack or Teams incoming webhook URL"
+regex = '''https://(hooks\.slack\.com/services|[a-z0-9-]+\.webhook\.office\.com/webhookb2)/[A-Za-z0-9/_-]{20,}'''
+tags = ["webhook", "credential"]
+
+# -----------------------------------------------------------------------------
+# Global allowlist
+# -----------------------------------------------------------------------------
+[allowlist]
+description = "Paths and content that cannot contain live credentials"
+
+paths = [
+  # Lockfiles contain integrity hashes that look like high-entropy secrets.
+  '''package-lock\.json''',
+  '''(^|/)node_modules/''',
+  '''(^|/)venv/''',
+  '''(^|/)\.git/''',
+  # Grafana dashboards embed long generated panel/datasource identifiers.
+  '''infrastructure/monitoring/grafana/dashboards/.*\.json''',
+  # This file itself contains the patterns, which match themselves.
+  '''infrastructure/security/gitleaks\.toml''',
+  # Coverage and build artefacts.
+  '''(^|/)(coverage|htmlcov|dist|build)/''',
+  '''\.min\.(js|css)$''',
+  '''\.map$''',
+]
+
+regexes = [
+  # Documentation placeholders.
+  '''CHANGE_ME[A-Za-z_]*''',
+  '''your[_-](org|domain|secret)''',
+  '''example\.com''',
+  '''(?i)placeholder''',
+  # Compose/envsubst interpolation is a reference, never a value.
+  '''\$\{[A-Z_]+(:-[^}]*)?\}''',
+  # GitHub Actions secret references.
+  '''\$\{\{\s*secrets\.[A-Z_]+\s*\}\}''',
+]

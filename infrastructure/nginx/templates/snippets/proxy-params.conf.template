@@ -1,0 +1,56 @@
+# =============================================================================
+# Common reverse-proxy parameters
+#
+# Included by every proxying location. Anything that varies per route (timeouts,
+# buffering, caching) is set at the location level and intentionally not here.
+# =============================================================================
+
+# HTTP/1.1 upstream is required for both keepalive and protocol upgrades.
+proxy_http_version 1.1;
+
+# $connection_upgrade is the map defined in conf.d/ekos.conf: empty for ordinary
+# requests (enabling upstream keepalive) and "upgrade" for WebSocket handshakes.
+# Setting it here means no location needs its own proxy_set_header Connection,
+# which would otherwise send two conflicting Connection headers.
+proxy_set_header Connection        $connection_upgrade;
+proxy_set_header Upgrade           $http_upgrade;
+
+proxy_set_header Host              $host;
+proxy_set_header X-Real-IP         $remote_addr;
+proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+
+# The apps build absolute URLs (report links, password reset emails) from these,
+# so they must reflect the public scheme/host, not the container's.
+proxy_set_header X-Forwarded-Proto  $scheme;
+proxy_set_header X-Forwarded-Host   $host;
+proxy_set_header X-Forwarded-Port   $server_port;
+
+# Correlation id: reused if the client supplied one, otherwise nginx's own.
+proxy_set_header X-Request-Id       $request_id;
+
+# Strip anything a client might try to inject to spoof internal trust headers.
+proxy_set_header X-Forwarded-Server "";
+
+# Response buffer sizing for normal (non-streaming) upstream responses.
+#
+# `proxy_buffering on` is NOT set here even though it is the desired default: it
+# already is nginx's default, and declaring it would collide with the streaming
+# locations (SSE, report downloads) that must set `proxy_buffering off`. nginx
+# treats a repeated directive at the same level as a configuration error rather
+# than an override.
+proxy_buffer_size      16k;
+proxy_buffers          8 32k;
+proxy_busy_buffers_size 64k;
+
+# Retry the next upstream on connection-level problems only. `non_idempotent`
+# is deliberately NOT listed: retrying a failed POST could duplicate a workflow
+# execution or a document upload.
+proxy_next_upstream     error timeout http_502 http_503 http_504;
+proxy_next_upstream_tries 2;
+proxy_next_upstream_timeout 10s;
+
+# Let the upstream's own error bodies through instead of nginx's generic pages,
+# so the SPA still receives the API's JSON error envelope.
+proxy_intercept_errors off;
+
+proxy_redirect off;

@@ -1,0 +1,25 @@
+# =============================================================================
+# Real client IP recovery
+#
+# Without this, every request behind a cloud load balancer or CDN keys on the
+# proxy's address, so a single `limit_req_zone` bucket would throttle all users
+# together and access logs would show one source IP for the whole fleet.
+#
+# Only list proxies you actually control: any address in `set_real_ip_from` can
+# dictate the client IP used for rate limiting and audit logs.
+# =============================================================================
+
+# Docker embedded networks / VPC subnets in front of nginx.
+set_real_ip_from 10.0.0.0/8;
+set_real_ip_from 172.16.0.0/12;
+set_real_ip_from 192.168.0.0/16;
+set_real_ip_from 127.0.0.1;
+
+# Additional trusted proxy (cloud LB or CDN egress range).
+set_real_ip_from ${TRUSTED_PROXY_CIDR};
+
+real_ip_header    X-Forwarded-For;
+
+# Walk the XFF chain right-to-left past trusted hops to the first untrusted
+# address, instead of blindly trusting the leftmost (client-spoofable) entry.
+real_ip_recursive on;

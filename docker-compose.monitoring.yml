@@ -1,0 +1,443 @@
+# =============================================================================
+# EKOS - observability stack (Phase 6)
+#
+# Separate from docker-compose.prod.yml on purpose:
+#   - the application stack must be able to start, restart and be rolled back
+#     without touching monitoring, and vice versa
+#   - monitoring can be pointed at a different host, or dropped entirely in a
+#     small environment, without editing the application compose file
+#
+# It joins the application's `ekos-net` network as an external network, so
+# Prometheus can scrape service names (api, ai, postgres) directly.
+#
+#   Start the app first:  docker compose -f docker-compose.prod.yml up -d
+#   Then:                 docker compose -f docker-compose.monitoring.yml up -d
+#
+# Prerequisite: run infrastructure/scripts/render-monitoring-config.sh once to
+# generate infrastructure/monitoring/generated/alertmanager.yml (Alertmanager
+# does not expand environment variables in its own config).
+# =============================================================================
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: '20m'
+    max-file: '3'
+
+x-restart: &default-restart
+  restart: unless-stopped
+
+services:
+  # ===========================================================================
+  # Prometheus - metrics storage and alert evaluation
+  # ===========================================================================
+  prometheus:
+    <<: *default-restart
+    image: prom/prometheus:v2.55.1
+    container_name: ekos-prometheus
+    user: '65534:65534' # nobody; the image runs unprivileged by default
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      # Retention is bounded by BOTH time and size. Size is the one that actually
+      # protects the host: a cardinality explosion fills a disk long before the
+      # time limit is reached.
+      - '--storage.tsdb.retention.time=${PROMETHEUS_RETENTION_TIME:-30d}'
+      - '--storage.tsdb.retention.size=${PROMETHEUS_RETENTION_SIZE:-20GB}'
+      - '--web.console.libraries=/usr/share/prometheus/console_libraries'
+      - '--web.console.templates=/usr/share/prometheus/consoles'
+      # Required for `promtool`-free rule reloads and for deploy.sh to reload
+      # config without restarting (which would drop in-memory WAL state).
+      - '--web.enable-lifecycle'
+      - '--web.external-url=${PROMETHEUS_EXTERNAL_URL:-http://localhost:9090}'
+      - '--storage.tsdb.wal-compression'
+    volumes:
+      - ./infrastructure/monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infrastructure/monitoring/prometheus/rules:/etc/prometheus/rules:ro
+      - prometheus_data:/prometheus
+    # Bound to loopback: the metrics UI is reachable through the SSH tunnel or
+    # the observability vhost, never directly from the internet.
+    ports:
+      - '${PROMETHEUS_BIND:-127.0.0.1}:9090:9090'
+    networks:
+      - ekos-net
+    logging: *default-logging
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '--spider', 'http://localhost:9090/-/healthy']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: '${PROMETHEUS_CPU_LIMIT:-2}'
+          memory: ${PROMETHEUS_MEMORY_LIMIT:-2G}
+    security_opt:
+      - no-new-privileges:true
+
+  # ===========================================================================
+  # Alertmanager - routing, grouping, inhibition, delivery
+  # ===========================================================================
+  alertmanager:
+    <<: *default-restart
+    image: prom/alertmanager:v0.27.0
+    container_name: ekos-alertmanager
+    user: '65534:65534'
+    command:
+      - '--config.file=/etc/alertmanager/alertmanager.yml'
+      - '--storage.path=/alertmanager'
+      # Silences and notification state survive restarts, so a maintenance
+      # silence is not lost by redeploying the stack.
+      - '--data.retention=${ALERTMANAGER_RETENTION:-120h}'
+      - '--web.external-url=${ALERTMANAGER_EXTERNAL_URL:-http://localhost:9093}'
+    volumes:
+      # The RENDERED config (see header note), not the .template.
+      - ./infrastructure/monitoring/generated/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ./infrastructure/monitoring/alertmanager/templates:/etc/alertmanager/templates:ro
+      # Webhook URLs and SMTP passwords are read from files at runtime, so no
+      # secret is baked into the config or visible in `docker inspect`.
+      - ./infrastructure/monitoring/generated/secrets:/etc/alertmanager/secrets:ro
+      - alertmanager_data:/alertmanager
+    ports:
+      - '${ALERTMANAGER_BIND:-127.0.0.1}:9093:9093'
+    networks:
+      - ekos-net
+    logging: *default-logging
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '--spider', 'http://localhost:9093/-/healthy']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    security_opt:
+      - no-new-privileges:true
+
+  # ===========================================================================
+  # Grafana - dashboards
+  # ===========================================================================
+  grafana:
+    <<: *default-restart
+    image: grafana/grafana:11.3.1
+    container_name: ekos-grafana
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
+      # Disabled: this is an internal tool with a fixed dashboard set, and signup
+      # would let anyone reaching the port create an account.
+      GF_USERS_ALLOW_SIGN_UP: 'false'
+      GF_USERS_ALLOW_ORG_CREATE: 'false'
+      GF_AUTH_ANONYMOUS_ENABLED: 'false'
+      GF_SECURITY_COOKIE_SECURE: 'true'
+      GF_SECURITY_COOKIE_SAMESITE: strict
+      GF_SECURITY_STRICT_TRANSPORT_SECURITY: 'true'
+      GF_SECURITY_CONTENT_SECURITY_POLICY: 'true'
+      GF_SERVER_ROOT_URL: ${GRAFANA_ROOT_URL:-http://localhost:3001}
+      GF_SERVER_SERVE_FROM_SUB_PATH: 'true'
+      GF_ANALYTICS_REPORTING_ENABLED: 'false'
+      GF_ANALYTICS_CHECK_FOR_UPDATES: 'false'
+      GF_INSTALL_PLUGINS: ''
+      GF_LOG_LEVEL: ${GRAFANA_LOG_LEVEL:-warn}
+      # Read by the provisioned datasources (see provisioning/datasources).
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: '5432'
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_SSLMODE: ${POSTGRES_SSLMODE:-disable}
+      GRAFANA_DB_USER: ${GRAFANA_DB_USER:-${POSTGRES_USER}}
+      GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD:-${POSTGRES_PASSWORD}}
+    volumes:
+      - ./infrastructure/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infrastructure/monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - '${GRAFANA_BIND:-127.0.0.1}:3001:3000'
+    networks:
+      - ekos-net
+    logging: *default-logging
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -q --spider http://localhost:3000/api/health || exit 1']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: '${GRAFANA_CPU_LIMIT:-1}'
+          memory: ${GRAFANA_MEMORY_LIMIT:-512M}
+    security_opt:
+      - no-new-privileges:true
+
+  # ===========================================================================
+  # Loki - log aggregation
+  # ===========================================================================
+  loki:
+    <<: *default-restart
+    image: grafana/loki:3.2.1
+    container_name: ekos-loki
+    user: '10001:10001'
+    command:
+      - '-config.file=/etc/loki/loki-config.yml'
+      # Enables ${VAR} expansion inside the Loki config.
+      - '-config.expand-env=true'
+    environment:
+      LOKI_LOG_LEVEL: ${LOKI_LOG_LEVEL:-info}
+      LOKI_RETENTION_PERIOD: ${LOKI_RETENTION_PERIOD:-720h}
+      LOKI_INGESTION_RATE_MB: ${LOKI_INGESTION_RATE_MB:-16}
+      LOKI_INGESTION_BURST_MB: ${LOKI_INGESTION_BURST_MB:-32}
+    volumes:
+      - ./infrastructure/monitoring/loki/loki-config.yml:/etc/loki/loki-config.yml:ro
+      - loki_data:/loki
+    ports:
+      - '${LOKI_BIND:-127.0.0.1}:3100:3100'
+    networks:
+      - ekos-net
+    logging: *default-logging
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -q --spider http://localhost:3100/ready || exit 1']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    deploy:
+      resources:
+        limits:
+          cpus: '${LOKI_CPU_LIMIT:-2}'
+          memory: ${LOKI_MEMORY_LIMIT:-2G}
+    security_opt:
+      - no-new-privileges:true
+
+  # ===========================================================================
+  # Promtail - log shipping
+  # ===========================================================================
+  promtail:
+    <<: *default-restart
+    image: grafana/promtail:3.2.1
+    container_name: ekos-promtail
+    command:
+      - '-config.file=/etc/promtail/promtail-config.yml'
+      - '-config.expand-env=true'
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      PROMTAIL_LOG_LEVEL: ${PROMTAIL_LOG_LEVEL:-info}
+    volumes:
+      - ./infrastructure/monitoring/promtail/promtail-config.yml:/etc/promtail/promtail-config.yml:ro
+      # Read-only Docker socket for service discovery and log reading.
+      #
+      # SECURITY NOTE: access to the Docker socket is equivalent to root on the
+      # host, even read-only (it can read every container's config and env). This
+      # is the standard trade-off for socket-based log collection. The safer
+      # alternative is a docker-socket-proxy restricted to the containers and
+      # logs endpoints; use that if the threat model includes a compromised
+      # monitoring stack.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/log:/var/log:ro
+      - promtail_positions:/var/lib/promtail
+    networks:
+      - ekos-net
+    logging: *default-logging
+    depends_on:
+      loki:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: '${PROMTAIL_CPU_LIMIT:-1}'
+          memory: ${PROMTAIL_MEMORY_LIMIT:-512M}
+    security_opt:
+      - no-new-privileges:true
+
+  # ===========================================================================
+  # OpenTelemetry Collector - traces, metrics and logs ingestion
+  # ===========================================================================
+  otel-collector:
+    <<: *default-restart
+    image: otel/opentelemetry-collector-contrib:0.113.0
+    container_name: ekos-otel-collector
+    command: ['--config=/etc/otel/otel-collector-config.yaml']
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      OTEL_SAMPLING_PERCENTAGE: ${OTEL_SAMPLING_PERCENTAGE:-10}
+      OTEL_DEBUG_VERBOSITY: ${OTEL_DEBUG_VERBOSITY:-basic}
+      OTEL_COLLECTOR_LOG_LEVEL: ${OTEL_COLLECTOR_LOG_LEVEL:-warn}
+    volumes:
+      - ./infrastructure/monitoring/otel/otel-collector-config.yaml:/etc/otel/otel-collector-config.yaml:ro
+    expose:
+      - '4317' # OTLP gRPC
+      - '4318' # OTLP HTTP
+      - '8889' # Prometheus exporter
+      - '13133' # health_check extension
+    networks:
+      - ekos-net
+    logging: *default-logging
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -q --spider http://localhost:13133 || exit 1']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: '${OTEL_CPU_LIMIT:-2}'
+          memory: ${OTEL_MEMORY_LIMIT:-1G}
+    security_opt:
+      - no-new-privileges:true
+
+  # ===========================================================================
+  # Exporters
+  # ===========================================================================
+
+  # Host CPU, memory, disk, filesystem, network.
+  node-exporter:
+    <<: *default-restart
+    image: prom/node-exporter:v1.8.2
+    container_name: ekos-node-exporter
+    command:
+      - '--path.procfs=/host/proc'
+      - '--path.sysfs=/host/sys'
+      - '--path.rootfs=/host/root'
+      # Exclude pseudo-filesystems; otherwise the disk-usage alerts fire on
+      # overlay and tmpfs mounts that are not real capacity.
+      - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc|rootfs/var/lib/docker/containers|rootfs/var/lib/docker/overlay2)($$|/)'
+      - '--collector.filesystem.fs-types-exclude=^(autofs|binfmt_misc|cgroup.*|configfs|debugfs|devpts|devtmpfs|fusectl|hugetlbfs|mqueue|overlay|proc|procfs|pstore|rpc_pipefs|securityfs|squashfs|sysfs|tracefs)$$'
+      - '--collector.netclass.ignored-devices=^(veth.*|docker.*|br-.*)$$'
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/host/root:ro,rslave
+    expose:
+      - '9100'
+    networks:
+      - ekos-net
+    logging: *default-logging
+    # Required to read the host's namespaces; node-exporter is read-only by
+    # nature but does need this visibility.
+    pid: host
+    security_opt:
+      - no-new-privileges:true
+
+  # Per-container CPU/memory/network/disk. Answers "which service consumed it?",
+  # which node-exporter cannot.
+  cadvisor:
+    <<: *default-restart
+    image: gcr.io/cadvisor/cadvisor:v0.49.1
+    container_name: ekos-cadvisor
+    command:
+      # cAdvisor's default metric set is enormous. Restricting it to the families
+      # the dashboards use keeps Prometheus cardinality manageable.
+      - '--docker_only=true'
+      - '--housekeeping_interval=15s'
+      - '--disable_metrics=percpu,sched,tcp,udp,advtcp,process,hugetlb,referenced_memory,cpu_topology,resctrl'
+      - '--store_container_labels=false'
+      - '--whitelisted_container_labels=logging_service,logging_role'
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
+    expose:
+      - '8080'
+    networks:
+      - ekos-net
+    logging: *default-logging
+    privileged: true # cAdvisor requires it to read cgroup and device stats
+    devices:
+      - /dev/kmsg
+
+  postgres-exporter:
+    <<: *default-restart
+    image: prometheuscommunity/postgres-exporter:v0.16.0
+    container_name: ekos-postgres-exporter
+    environment:
+      # A dedicated least-privilege monitoring role is the correct setup; see
+      # docs/DEPLOYMENT_GUIDE.md for the GRANT pg_monitor statement.
+      DATA_SOURCE_NAME: 'postgresql://${POSTGRES_EXPORTER_USER:-${POSTGRES_USER}}:${POSTGRES_EXPORTER_PASSWORD:-${POSTGRES_PASSWORD}}@postgres:5432/${POSTGRES_DB}?sslmode=${POSTGRES_SSLMODE:-disable}'
+      PG_EXPORTER_AUTO_DISCOVER_DATABASES: 'false'
+      PG_EXPORTER_EXCLUDE_DATABASES: 'template0,template1'
+    expose:
+      - '9187'
+    networks:
+      - ekos-net
+    logging: *default-logging
+    security_opt:
+      - no-new-privileges:true
+
+  redis-exporter:
+    <<: *default-restart
+    image: oliver006/redis_exporter:v1.66.0
+    container_name: ekos-redis-exporter
+    environment:
+      REDIS_ADDR: 'redis://redis:6379'
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      # Per-database key counts, so cache growth (db 0) can be told apart from
+      # queue growth (db 3).
+      REDIS_EXPORTER_CHECK_KEYS: 'db0=*,db3=bull:*'
+    expose:
+      - '9121'
+    networks:
+      - ekos-net
+    logging: *default-logging
+    security_opt:
+      - no-new-privileges:true
+
+  nginx-exporter:
+    <<: *default-restart
+    image: nginx/nginx-prometheus-exporter:1.3.0
+    container_name: ekos-nginx-exporter
+    command:
+      - '--nginx.scrape-uri=http://nginx:80/nginx_status'
+    expose:
+      - '9113'
+    networks:
+      - ekos-net
+    logging: *default-logging
+    security_opt:
+      - no-new-privileges:true
+
+  blackbox-exporter:
+    <<: *default-restart
+    image: prom/blackbox-exporter:v0.25.0
+    container_name: ekos-blackbox-exporter
+    command:
+      - '--config.file=/etc/blackbox/blackbox.yml'
+    volumes:
+      - ./infrastructure/monitoring/blackbox/blackbox.yml:/etc/blackbox/blackbox.yml:ro
+    expose:
+      - '9115'
+    networks:
+      - ekos-net
+    logging: *default-logging
+    # Needed only by the icmp_ping module. Remove if ICMP probes are unused.
+    cap_add:
+      - NET_RAW
+    security_opt:
+      - no-new-privileges:true
+
+# =============================================================================
+# Networks
+#
+# `ekos-net` is created by docker-compose.prod.yml. Declared external here so
+# this stack attaches to it instead of creating a second, isolated network that
+# could not reach the application containers.
+# =============================================================================
+networks:
+  ekos-net:
+    external: true
+    name: ekos-net
+
+volumes:
+  prometheus_data:
+    name: ekos_prometheus_data
+  alertmanager_data:
+    name: ekos_alertmanager_data
+  grafana_data:
+    name: ekos_grafana_data
+  loki_data:
+    name: ekos_loki_data
+  promtail_positions:
+    name: ekos_promtail_positions

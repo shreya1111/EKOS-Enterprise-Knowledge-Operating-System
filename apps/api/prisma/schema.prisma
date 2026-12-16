@@ -8,23 +8,35 @@ datasource db {
 }
 
 model User {
-  id                String              @id @default(uuid())
-  email             String              @unique
-  password          String
-  firstName         String
-  lastName          String
-  isEmailVerified   Boolean             @default(false)
-  emailVerifiedAt   DateTime?
-  isActive          Boolean             @default(true)
-  lastLoginAt       DateTime?
-  createdAt         DateTime            @default(now())
-  updatedAt         DateTime            @updatedAt
-  deletedAt         DateTime?
+  id              String    @id @default(uuid())
+  email           String    @unique
+  password        String
+  firstName       String
+  lastName        String
+  isEmailVerified Boolean   @default(false)
+  emailVerifiedAt DateTime?
+  isActive        Boolean   @default(true)
+  lastLoginAt     DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  deletedAt       DateTime?
 
-  sessions          Session[]
-  userOrganizations UserOrganization[]
-  createdOrganizations Organization[]   @relation("OrganizationCreator")
-  auditLogs         AuditLog[]
+  sessions             Session[]
+  userOrganizations    UserOrganization[]
+  createdOrganizations Organization[]     @relation("OrganizationCreator")
+  auditLogs            AuditLog[]
+
+  // Phase 5: Workflow Automation & Enterprise Analytics
+  createdWorkflows          Workflow[]
+  createdWorkflowVersions   WorkflowVersion[]   @relation("WorkflowVersionCreator")
+  publishedWorkflowVersions WorkflowVersion[]   @relation("WorkflowVersionPublisher")
+  triggeredExecutions       WorkflowExecution[]
+  assignedTasks             WorkflowTask[]
+  requestedApprovals        ApprovalRequest[]   @relation("ApprovalRequester")
+  escalatedApprovals        ApprovalRequest[]   @relation("ApprovalEscalatedTo")
+  approvalSteps             ApprovalStep[]
+  notifications             Notification[]
+  requestedReports          Report[]
 
   @@index([email])
   @@index([deletedAt])
@@ -32,15 +44,15 @@ model User {
 }
 
 model Organization {
-  id          String   @id @default(uuid())
+  id          String    @id @default(uuid())
   name        String
-  slug        String   @unique
+  slug        String    @unique
   description String?
   logoUrl     String?
-  isActive    Boolean  @default(true)
+  isActive    Boolean   @default(true)
   createdById String
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
   deletedAt   DateTime?
 
   createdBy         User               @relation("OrganizationCreator", fields: [createdById], references: [id])
@@ -49,20 +61,29 @@ model Organization {
   roles             Role[]
   auditLogs         AuditLog[]
 
+  // Phase 5: Workflow Automation & Enterprise Analytics
+  workflows             Workflow[]
+  workflowExecutions    WorkflowExecution[]
+  workflowTasks         WorkflowTask[]
+  approvalRequests      ApprovalRequest[]
+  notificationTemplates NotificationTemplate[]
+  notifications         Notification[]
+  reports               Report[]
+
   @@index([slug])
   @@index([deletedAt])
   @@map("organizations")
 }
 
 model UserOrganization {
-  id             String   @id @default(uuid())
+  id             String    @id @default(uuid())
   userId         String
   organizationId String
   roleId         String
-  isActive       Boolean  @default(true)
-  joinedAt       DateTime @default(now())
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  isActive       Boolean   @default(true)
+  joinedAt       DateTime  @default(now())
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
   deletedAt      DateTime?
 
   user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -78,13 +99,13 @@ model UserOrganization {
 }
 
 model Team {
-  id             String   @id @default(uuid())
+  id             String    @id @default(uuid())
   name           String
   description    String?
   organizationId String
-  isActive       Boolean  @default(true)
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  isActive       Boolean   @default(true)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
   deletedAt      DateTime?
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
@@ -96,13 +117,13 @@ model Team {
 }
 
 model TeamMember {
-  id        String   @id @default(uuid())
+  id        String    @id @default(uuid())
   teamId    String
   userId    String
   roleId    String
-  joinedAt  DateTime @default(now())
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  joinedAt  DateTime  @default(now())
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
   deletedAt DateTime?
 
   team Team @relation(fields: [teamId], references: [id], onDelete: Cascade)
@@ -117,15 +138,15 @@ model TeamMember {
 }
 
 model Role {
-  id             String   @id @default(uuid())
+  id             String    @id @default(uuid())
   name           String
   slug           String
   description    String?
   organizationId String?
-  isSystem       Boolean  @default(false)
-  isActive       Boolean  @default(true)
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  isSystem       Boolean   @default(false)
+  isActive       Boolean   @default(true)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
   deletedAt      DateTime?
 
   organization      Organization?      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
@@ -141,15 +162,15 @@ model Role {
 }
 
 model Permission {
-  id          String   @id @default(uuid())
+  id          String    @id @default(uuid())
   name        String
-  slug        String   @unique
+  slug        String    @unique
   description String?
   resource    String
   action      String
-  isActive    Boolean  @default(true)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  isActive    Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
   deletedAt   DateTime?
 
   roles RolePermission[]
@@ -215,4 +236,389 @@ model AuditLog {
   @@index([resource])
   @@index([createdAt])
   @@map("audit_logs")
+}
+
+// ============================================================================
+// Phase 5: Workflow Automation & Enterprise Analytics
+//
+// Consumes Phase 3 (RAG/Search) and Phase 4 (Knowledge Graph/Agents) ONLY
+// through their existing HTTP APIs (apps/ai, port 8000) -- no AI logic is
+// reimplemented here. This section adds workflow definitions/versions/
+// triggers/executions, an approval system, a notification engine, and
+// report generation, all organization-scoped and following the exact
+// conventions used above (uuid PK, deletedAt soft-delete, @@map snake_case,
+// createdAt/updatedAt).
+// ============================================================================
+
+enum WorkflowStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum TriggerType {
+  DOCUMENT_UPLOADED
+  DOCUMENT_UPDATED
+  CHAT_COMPLETED
+  SEARCH_EXECUTED
+  MANUAL
+  SCHEDULED
+  WEBHOOK
+  API
+}
+
+enum ExecutionStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum StepStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+  SKIPPED
+}
+
+enum ApprovalType {
+  SINGLE
+  MULTI_LEVEL
+  PARALLEL
+  SEQUENTIAL
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  EXPIRED
+  ESCALATED
+}
+
+enum ApprovalStepStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  SKIPPED
+}
+
+enum NotificationChannel {
+  IN_APP
+  EMAIL
+  SLACK
+  TEAMS
+  WEBHOOK
+  SMS
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+  RETRYING
+}
+
+enum TaskStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum ReportType {
+  WORKFLOW
+  USER
+  DEPARTMENT
+  EXECUTION
+  AI_USAGE
+  COMPLIANCE
+}
+
+enum ReportFormat {
+  PDF
+  EXCEL
+  CSV
+}
+
+enum ReportStatus {
+  PENDING
+  GENERATING
+  COMPLETED
+  FAILED
+}
+
+model Workflow {
+  id             String         @id @default(uuid())
+  organizationId String
+  name           String
+  description    String?
+  status         WorkflowStatus @default(DRAFT)
+  category       String?
+  tags           String[]       @default([])
+  isTemplate     Boolean        @default(false)
+  currentVersion Int            @default(1)
+  createdById    String
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  deletedAt      DateTime?
+
+  organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy    User                @relation(fields: [createdById], references: [id])
+  versions     WorkflowVersion[]
+  triggers     WorkflowTrigger[]
+  executions   WorkflowExecution[]
+
+  @@index([organizationId])
+  @@index([status])
+  @@index([isTemplate])
+  @@index([deletedAt])
+  @@map("workflows")
+}
+
+// Versioning + rollback: each publish creates a new immutable version;
+// `Workflow.currentVersion` points at the active one, and rollback is just
+// updating that pointer back to a prior WorkflowVersion.version.
+model WorkflowVersion {
+  id            String    @id @default(uuid())
+  workflowId    String
+  version       Int
+  definition    Json // { nodes: [...], edges: [...] } -- React Flow graph JSON
+  isPublished   Boolean   @default(false)
+  publishedById String?
+  publishedAt   DateTime?
+  createdById   String
+  createdAt     DateTime  @default(now())
+
+  workflow    Workflow            @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  createdBy   User                @relation("WorkflowVersionCreator", fields: [createdById], references: [id])
+  publishedBy User?               @relation("WorkflowVersionPublisher", fields: [publishedById], references: [id])
+  executions  WorkflowExecution[]
+
+  @@unique([workflowId, version])
+  @@index([workflowId])
+  @@map("workflow_versions")
+}
+
+model WorkflowTrigger {
+  id         String      @id @default(uuid())
+  workflowId String
+  type       TriggerType
+  config     Json        @default("{}") // cron expr, webhook secret/path, event filters, etc.
+  isActive   Boolean     @default(true)
+  createdAt  DateTime    @default(now())
+  updatedAt  DateTime    @updatedAt
+  deletedAt  DateTime?
+
+  workflow Workflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+
+  @@index([workflowId])
+  @@index([type])
+  @@index([isActive])
+  @@map("workflow_triggers")
+}
+
+model WorkflowExecution {
+  id                String          @id @default(uuid())
+  workflowId        String
+  workflowVersionId String
+  organizationId    String
+  triggerType       TriggerType
+  triggeredById     String?
+  status            ExecutionStatus @default(PENDING)
+  input             Json            @default("{}")
+  output            Json?
+  error             String?
+  startedAt         DateTime?
+  completedAt       DateTime?
+  durationMs        Int?
+  createdAt         DateTime        @default(now())
+
+  workflow         Workflow                @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  workflowVersion  WorkflowVersion         @relation(fields: [workflowVersionId], references: [id])
+  organization     Organization            @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  triggeredBy      User?                   @relation(fields: [triggeredById], references: [id])
+  steps            WorkflowExecutionStep[]
+  tasks            WorkflowTask[]
+  approvalRequests ApprovalRequest[]
+
+  @@index([workflowId])
+  @@index([organizationId])
+  @@index([status])
+  @@index([createdAt])
+  @@map("workflow_executions")
+}
+
+model WorkflowExecutionStep {
+  id          String     @id @default(uuid())
+  executionId String
+  nodeId      String // id of the node within the workflow's React Flow definition
+  nodeType    String // condition | action:create_task | action:send_notification | action:call_ai | ...
+  label       String?
+  status      StepStatus @default(PENDING)
+  input       Json?
+  output      Json?
+  error       String?
+  retryCount  Int        @default(0)
+  startedAt   DateTime?
+  completedAt DateTime?
+  durationMs  Int?
+  createdAt   DateTime   @default(now())
+
+  execution WorkflowExecution @relation(fields: [executionId], references: [id], onDelete: Cascade)
+
+  @@index([executionId])
+  @@index([status])
+  @@map("workflow_execution_steps")
+}
+
+// Result of a "Create Task" / "Assign User" action node.
+model WorkflowTask {
+  id             String     @id @default(uuid())
+  executionId    String
+  organizationId String
+  title          String
+  description    String?
+  assignedToId   String?
+  status         TaskStatus @default(PENDING)
+  priority       String     @default("normal")
+  dueDate        DateTime?
+  completedAt    DateTime?
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+
+  execution    WorkflowExecution @relation(fields: [executionId], references: [id], onDelete: Cascade)
+  organization Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  assignedTo   User?             @relation(fields: [assignedToId], references: [id])
+
+  @@index([executionId])
+  @@index([organizationId])
+  @@index([assignedToId])
+  @@index([status])
+  @@map("workflow_tasks")
+}
+
+// Approval System: supports single, multi-level, parallel, and sequential
+// approval via `type` + the ordering/independence of child ApprovalStep rows
+// (level=0 for all steps => parallel; incrementing levels => sequential;
+// a single step => single approval; >1 distinct levels => multi-level).
+model ApprovalRequest {
+  id             String         @id @default(uuid())
+  executionId    String?
+  organizationId String
+  title          String
+  description    String?
+  type           ApprovalType   @default(SINGLE)
+  status         ApprovalStatus @default(PENDING)
+  requestedById  String
+  timeoutAt      DateTime?
+  escalatedToId  String?
+  resolvedAt     DateTime?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  execution    WorkflowExecution? @relation(fields: [executionId], references: [id], onDelete: SetNull)
+  organization Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  requestedBy  User               @relation("ApprovalRequester", fields: [requestedById], references: [id])
+  escalatedTo  User?              @relation("ApprovalEscalatedTo", fields: [escalatedToId], references: [id])
+  steps        ApprovalStep[]
+
+  @@index([executionId])
+  @@index([organizationId])
+  @@index([status])
+  @@index([timeoutAt])
+  @@map("approval_requests")
+}
+
+model ApprovalStep {
+  id                String             @id @default(uuid())
+  approvalRequestId String
+  approverId        String
+  level             Int                @default(0)
+  status            ApprovalStepStatus @default(PENDING)
+  comment           String?
+  decidedAt         DateTime?
+  createdAt         DateTime           @default(now())
+
+  approvalRequest ApprovalRequest @relation(fields: [approvalRequestId], references: [id], onDelete: Cascade)
+  approver        User            @relation(fields: [approverId], references: [id])
+
+  @@index([approvalRequestId])
+  @@index([approverId])
+  @@index([status])
+  @@map("approval_steps")
+}
+
+model NotificationTemplate {
+  id             String              @id @default(uuid())
+  organizationId String
+  name           String
+  channel        NotificationChannel
+  subject        String?
+  body           String // supports {{variable}} placeholders
+  isActive       Boolean             @default(true)
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+  deletedAt      DateTime?
+
+  organization  Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  notifications Notification[]
+
+  @@index([organizationId])
+  @@index([channel])
+  @@map("notification_templates")
+}
+
+model Notification {
+  id             String              @id @default(uuid())
+  organizationId String
+  userId         String?
+  templateId     String?
+  channel        NotificationChannel
+  subject        String?
+  body           String
+  status         NotificationStatus  @default(PENDING)
+  metadata       Json?
+  scheduledFor   DateTime?
+  sentAt         DateTime?
+  retryCount     Int                 @default(0)
+  error          String?
+  createdAt      DateTime            @default(now())
+
+  organization Organization          @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User?                 @relation(fields: [userId], references: [id])
+  template     NotificationTemplate? @relation(fields: [templateId], references: [id])
+
+  @@index([organizationId])
+  @@index([userId])
+  @@index([status])
+  @@index([channel])
+  @@index([createdAt])
+  @@map("notifications")
+}
+
+model Report {
+  id             String       @id @default(uuid())
+  organizationId String
+  type           ReportType
+  format         ReportFormat
+  status         ReportStatus @default(PENDING)
+  name           String
+  filters        Json         @default("{}")
+  filePath       String?
+  errorMessage   String?
+  requestedById  String
+  createdAt      DateTime     @default(now())
+  completedAt    DateTime?
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  requestedBy  User         @relation(fields: [requestedById], references: [id])
+
+  @@index([organizationId])
+  @@index([type])
+  @@index([status])
+  @@index([createdAt])
+  @@map("reports")
 }

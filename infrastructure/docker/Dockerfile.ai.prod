@@ -1,0 +1,101 @@
+# =============================================================================
+# EKOS Python AI service - production image
+#
+# Differs from docker/Dockerfile.ai (development) in that it:
+#   - builds wheels in a separate stage so no compiler toolchain ships to prod
+#   - runs as a non-root user
+#   - uses tini as PID 1 so SIGTERM reaches uvicorn/Celery for clean shutdown
+#   - applies Alembic migrations through the entrypoint (one owner container)
+#   - pre-downloads the sentence-transformers model at build time when a
+#     model name is supplied, so cold starts do not depend on huggingface.co
+#
+# The same image serves both the FastAPI process and the Celery worker; only
+# the CMD differs (see docker-compose.prod.yml).
+# =============================================================================
+
+# ---------- Stage 1: build wheels ----------
+FROM python:3.11-slim AS builder
+
+ENV PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+# build-essential is needed to compile psycopg2, PyMuPDF and friends. It stays
+# in this stage only; the runtime image gets prebuilt wheels.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential \
+        libmagic1 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /wheels
+
+COPY apps/ai/requirements.txt ./requirements.txt
+
+RUN pip install --upgrade pip wheel \
+    && pip wheel --wheel-dir /wheels/dist -r requirements.txt
+
+# ---------- Stage 2: runtime ----------
+FROM python:3.11-slim AS runtime
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    HF_HOME=/app/apps/ai/storage/hf_cache \
+    SENTENCE_TRANSFORMERS_HOME=/app/apps/ai/storage/hf_cache
+
+# Runtime-only shared libraries:
+#   libmagic1 -> python-magic MIME sniffing
+#   libgl1 / libglib2.0-0 -> Pillow + PyMuPDF rendering paths
+#   tini -> PID 1 signal forwarding and zombie reaping
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libmagic1 \
+        libgl1 \
+        libglib2.0-0 \
+        curl \
+        tini \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd -g 1001 ekos \
+    && useradd -u 1001 -g ekos -m -s /usr/sbin/nologin ekos
+
+WORKDIR /app/apps/ai
+
+COPY --from=builder /wheels/dist /wheels/dist
+COPY apps/ai/requirements.txt ./requirements.txt
+
+# --no-index forces resolution from the wheels built above: the production
+# install performs no network resolution and cannot drift from the build stage.
+RUN pip install --no-index --find-links=/wheels/dist -r requirements.txt \
+    && rm -rf /wheels
+
+COPY --chown=ekos:ekos apps/ai/ .
+COPY infrastructure/docker/entrypoints/ai-entrypoint.sh /usr/local/bin/ai-entrypoint.sh
+
+# Dev-only artefacts that must never ship in a production image.
+RUN rm -rf venv .pytest_cache htmlcov .coverage tests \
+        test.db test_rag_api.db test_phase4_graph_api.db \
+    && chmod +x /usr/local/bin/ai-entrypoint.sh \
+    && mkdir -p storage/documents storage/chromadb storage/bm25_cache \
+        storage/embedding_cache storage/hf_cache logs \
+    && chown -R ekos:ekos /app/apps/ai
+
+# Optional build-time model warm-up. Leave EMBEDDING_MODEL_PRELOAD empty to
+# skip (keeps the image small); set it to bake the model into the layer.
+ARG EMBEDDING_MODEL_PRELOAD=""
+RUN if [ -n "$EMBEDDING_MODEL_PRELOAD" ]; then \
+        python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('$EMBEDDING_MODEL_PRELOAD')" \
+        && chown -R ekos:ekos /app/apps/ai/storage; \
+    fi
+
+USER ekos
+
+ENV APP_ENV=production \
+    HOST=0.0.0.0 \
+    PORT=8000
+
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=90s --retries=3 \
+    CMD curl -fsS http://localhost:8000/health || exit 1
+
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/ai-entrypoint.sh"]
+CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2", "--proxy-headers", "--forwarded-allow-ips", "*"]
