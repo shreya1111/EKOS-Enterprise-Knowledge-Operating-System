@@ -78,6 +78,8 @@ fi
 if [ "$RUN_MIGRATIONS" = "true" ]; then
   log "applying Alembic migrations (upgrade head)"
   alembic upgrade head
+  # Older document tables predate Alembic. Initialize missing tables once.
+  python -c "from models import init_db; init_db()"
   log "migrations applied"
 else
   log "RUN_MIGRATIONS=false - skipping migrations"

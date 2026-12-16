@@ -77,7 +77,7 @@ export const authController = {
 
   async refreshToken(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const refreshToken = req.cookies.refreshToken || req.body.refreshToken;
+      const refreshToken = req.cookies.refreshToken || req.body?.refreshToken;
       if (!refreshToken) {
         res.status(401).json({
           success: false,
@@ -112,7 +112,7 @@ export const authController = {
 
   async logout(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const refreshToken = req.cookies.refreshToken || req.body.refreshToken;
+      const refreshToken = req.cookies.refreshToken || req.body?.refreshToken;
 
       if (refreshToken) {
         await authService.logout(refreshToken);

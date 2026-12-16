@@ -68,7 +68,7 @@ export const UploadPage: React.FC = () => {
           });
           clearInterval(poll);
         }
-      } catch (error) {
+      } catch {
         // Continue polling on error
         if (attempts >= maxAttempts) {
           updateUpload(uploadId, {

@@ -1,3 +1,6 @@
+import { AuthRequest } from '@/middlewares/auth';
+import { teamRepository } from '@/repositories/teamRepository';
+import { NotFoundError } from '@/utils/errors';
 import { Router } from 'express';
 import { teamController } from '@/controllers/teamController';
 import { authenticate } from '@/middlewares/auth';
@@ -15,6 +18,17 @@ const router = Router();
 
 router.use(authenticate);
 router.use(requireOrganization);
+router.param('id', async (req: AuthRequest, _res, next, id) => {
+  try {
+    const team = await teamRepository.findById(id);
+    if (!team || team.organizationId !== req.user?.organizationId) {
+      throw new NotFoundError('Team not found');
+    }
+    next();
+  } catch (error) {
+    next(error);
+  }
+});
 
 router.post('/', requireRole('owner', 'admin', 'manager'), validate(createTeamSchema), teamController.create);
 router.get('/', teamController.getAll);

@@ -13,10 +13,10 @@ class Settings(BaseSettings):
     environment: str = "development"
     host: str = "0.0.0.0"
     port: int = 8000
-    debug: bool = True
+    debug: bool = False
     
     # Database
-    database_url: str = "postgresql://ekos:ekos_dev_password@localhost:5432/ekos"
+    database_url: str = "postgresql://localhost:5432/ekos"
     database_pool_size: int = 10
     database_max_overflow: int = 20
     
@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     s3_region: str = "us-east-1"
     
     # ChromaDB
+    chroma_auth_token: str = ""
     chroma_host: str = "localhost"
     chroma_port: int = 8001
     chroma_persist_directory: str = "./storage/chromadb"
@@ -59,7 +60,7 @@ class Settings(BaseSettings):
     ocr_use_gpu: bool = False
     
     # Security
-    secret_key: str = "your-secret-key-change-in-production"
+    secret_key: str = ""
     cors_origins: str = "http://localhost:3000,http://localhost:8000"
     
     # Logging
@@ -133,7 +134,7 @@ class Settings(BaseSettings):
     # since multi-database tenancy is an Enterprise-only feature).
     neo4j_uri: str = "bolt://localhost:7687"
     neo4j_user: str = "neo4j"
-    neo4j_password: str = "ekos_dev_password"
+    neo4j_password: str = ""
     neo4j_database: str = "neo4j"
     neo4j_max_connection_pool_size: int = 50
     neo4j_connection_timeout_seconds: float = 15.0
@@ -173,7 +174,13 @@ class Settings(BaseSettings):
     class Config:
         env_file = ".env"
         case_sensitive = False
+        extra = "ignore"
 
 
 # Global settings instance
 settings = Settings()
+if settings.environment.lower() == "production":
+    if len(settings.secret_key) < 32 or settings.secret_key.lower().startswith(("replace-", "your-", "change_me")):
+        raise ValueError("Configure SECRET_KEY using the Node access signing key")
+    if settings.debug or any(not origin.startswith("https://") or "*" in origin for origin in settings.cors_origins_list):
+        raise ValueError("Production requires debug off and explicit HTTPS origins")

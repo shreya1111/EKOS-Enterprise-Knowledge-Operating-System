@@ -95,14 +95,13 @@ async def _check_neo4j() -> None:
 
 
 async def _check_chromadb() -> None:
-    """Verify the persistence directory is present and writable.
-
-    ChromaDB runs embedded, so there is no server to ping. What actually breaks
-    in production is the volume: a full or read-only mount makes every ingestion
-    fail with an opaque error, and this probe surfaces that directly.
-    """
+    """Probe the configured Chroma server or the local persistence directory."""
     from utils import settings
 
+    if settings.chroma_host != "localhost" or settings.chroma_port != 8001:
+        from ingestion.vectordb.chroma_client import chroma_client
+        await asyncio.to_thread(chroma_client.client.heartbeat)
+        return
     persist_dir = getattr(settings, "chroma_persist_directory", "./storage/chromadb")
 
     def _run() -> None:

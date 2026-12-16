@@ -1,6 +1,6 @@
 """Embedding cache for reducing redundant computations."""
 import hashlib
-import pickle
+import tempfile
 from typing import Optional, List
 import numpy as np
 from pathlib import Path
@@ -49,7 +49,7 @@ class EmbeddingCache:
         subdir = cache_key[:2]
         cache_subdir = self.cache_dir / subdir
         cache_subdir.mkdir(exist_ok=True)
-        return cache_subdir / f"{cache_key}.pkl"
+        return cache_subdir / f"{cache_key}.npy"
     
     def get(self, text: str, model: str) -> Optional[np.ndarray]:
         """
@@ -68,7 +68,7 @@ class EmbeddingCache:
         if cache_path.exists():
             try:
                 with open(cache_path, 'rb') as f:
-                    embedding = pickle.load(f)
+                    embedding = np.load(f, allow_pickle=False)
                 
                 self.hits += 1
                 return embedding
@@ -99,8 +99,9 @@ class EmbeddingCache:
         cache_path = self._get_cache_path(cache_key)
         
         try:
-            with open(cache_path, 'wb') as f:
-                pickle.dump(embedding, f)
+            with tempfile.NamedTemporaryFile(dir=cache_path.parent, delete=False) as f:
+                np.save(f, embedding, allow_pickle=False)
+            Path(f.name).replace(cache_path)
         
         except Exception as e:
             logger.error("Failed to cache embedding",
@@ -168,7 +169,7 @@ class EmbeddingCache:
         hit_rate = (self.hits / total_requests * 100) if total_requests > 0 else 0
         
         # Count cache files
-        cache_file_count = sum(1 for _ in self.cache_dir.rglob('*.pkl'))
+        cache_file_count = sum(1 for _ in self.cache_dir.rglob('*.npy'))
         
         return {
             'hits': self.hits,

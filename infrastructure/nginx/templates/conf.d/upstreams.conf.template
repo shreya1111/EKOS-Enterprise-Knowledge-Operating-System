@@ -45,9 +45,3 @@ upstream ekos_web {
 
     keepalive 32;
 }
-
-# --- Grafana (optional, exposed on the observability vhost) -------------------
-upstream ekos_grafana {
-    server ${GRAFANA_UPSTREAM} max_fails=3 fail_timeout=15s;
-    keepalive 16;
-}

@@ -72,7 +72,7 @@ export const workflowService = {
 
   /** Workflow Editing: updates metadata AND/OR creates a new draft version if `definition` is provided. */
   async update(id: string, userId: string, organizationId: string, input: UpdateWorkflowInput & { definition?: WorkflowDefinition }): Promise<Workflow> {
-    const workflow = await this.getById(id);
+    await this.getById(id);
 
     const { definition, ...metadata } = input;
 
@@ -103,7 +103,7 @@ export const workflowService = {
 
   /** Workflow Publishing: validates the target version's graph, marks it published, and advances currentVersion. */
   async publish(workflowId: string, userId: string, organizationId: string, version?: number): Promise<Workflow> {
-    const workflow = await this.getById(workflowId);
+    await this.getById(workflowId);
     const targetVersion = version
       ? await workflowRepository.findVersion(workflowId, version)
       : await workflowRepository.findLatestVersion(workflowId);
@@ -123,7 +123,7 @@ export const workflowService = {
 
   /** Workflow Rollback: points currentVersion back at a prior (already-published) version. */
   async rollback(workflowId: string, userId: string, organizationId: string, toVersion: number): Promise<Workflow> {
-    const workflow = await this.getById(workflowId);
+    await this.getById(workflowId);
     const targetVersion = await workflowRepository.findVersion(workflowId, toVersion);
 
     if (!targetVersion) throw new NotFoundError(`Version ${toVersion} not found`);

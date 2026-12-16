@@ -405,8 +405,8 @@ Request → Rate Limiter → Logger → CORS → Helmet → Auth → Role → Pe
 ## 📝 Sample Data Seeded
 
 ### Users Created
-1. Admin User (admin@ekos.com / Password123)
-2. John Doe (john.doe@ekos.com / Password123)
+1. Admin User (admin@ekos.com / <set-locally>)
+2. John Doe (john.doe@ekos.com / <set-locally>)
 
 ### Organization Created
 - EKOS Corp

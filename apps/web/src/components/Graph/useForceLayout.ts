@@ -56,8 +56,8 @@ export function useForceLayout(
         for (let j = i + 1; j < next.length; j++) {
           const a = next[i];
           const b = next[j];
-          let dx = a.x - b.x;
-          let dy = a.y - b.y;
+          const dx = a.x - b.x;
+          const dy = a.y - b.y;
           let distSq = dx * dx + dy * dy;
           if (distSq < 1) distSq = 1;
           const dist = Math.sqrt(distSq);

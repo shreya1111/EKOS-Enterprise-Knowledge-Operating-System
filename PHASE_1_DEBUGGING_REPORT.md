@@ -225,7 +225,7 @@ npm run dev ✅ (ready to test)
 4. **Test login:**
    ```
    Email: admin@ekos.com
-   Password: Password123
+   Password: <set-locally>
    ```
 
 ---

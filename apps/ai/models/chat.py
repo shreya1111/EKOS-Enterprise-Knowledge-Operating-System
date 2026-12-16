@@ -51,7 +51,7 @@ class ChatMessage(Base):
     session_id = Column(String(36), ForeignKey("ai_chat_sessions.id", ondelete="CASCADE"), nullable=False, index=True)
     organization_id = Column(String(36), nullable=False, index=True)
 
-    role = Column(SQLEnum(MessageRole), nullable=False)
+    role = Column(SQLEnum(MessageRole, values_callable=lambda roles: [role.value for role in roles]), nullable=False)
     content = Column(Text, nullable=False)
 
     # RAG metadata

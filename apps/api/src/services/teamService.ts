@@ -1,3 +1,4 @@
+import { organizationRepository } from '@/repositories/organizationRepository';
 import { teamRepository } from '@/repositories/teamRepository';
 import { roleRepository } from '@/repositories/roleRepository';
 import { NotFoundError } from '@/utils/errors';
@@ -50,7 +51,10 @@ export const teamService = {
     const team = await this.findById(teamId);
 
     // Get role
-    const role = await roleRepository.findBySlug(roleSlug, team.organizationId);
+    const member = await organizationRepository.findUserOrganization(userId, team.organizationId);
+    if (!member?.isActive) throw new NotFoundError('Active organization member not found');
+    const role = await roleRepository.findBySlug(roleSlug, team.organizationId)
+      ?? await roleRepository.findBySlug(roleSlug);
     if (!role) {
       throw new NotFoundError('Role not found');
     }

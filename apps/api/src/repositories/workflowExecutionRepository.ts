@@ -4,7 +4,6 @@ import {
   WorkflowExecutionStep,
   Prisma,
   ExecutionStatus,
-  StepStatus,
 } from '@prisma/client';
 
 export const workflowExecutionRepository = {

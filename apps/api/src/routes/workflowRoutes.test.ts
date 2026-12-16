@@ -5,7 +5,7 @@
  * infrastructure (Prisma, Redis, BullMQ, services) mocked at the module
  * boundary so no running services are needed.
  */
-import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, vi, beforeAll } from 'vitest';
 import supertest from 'supertest';
 import { createServer } from '../server';
 

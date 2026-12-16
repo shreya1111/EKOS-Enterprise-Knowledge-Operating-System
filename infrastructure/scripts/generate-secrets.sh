@@ -21,6 +21,7 @@
 #     connection strings without escaping.
 # =============================================================================
 set -euo pipefail
+umask 077
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 ENV_FILE="${ENV_FILE:-${REPO_ROOT}/.env.production}"
@@ -75,7 +76,6 @@ SECRETS=(
   # are the primary authentication boundary.
   "JWT_SECRET:b64:64"
   "JWT_REFRESH_SECRET:b64:64"
-  "SECRET_KEY:b64:64"
   "WEBHOOK_TRIGGER_SECRET:b64:48"
   "GRAFANA_ADMIN_PASSWORD:alnum:28"
   "GRAFANA_DB_PASSWORD:alnum:32"

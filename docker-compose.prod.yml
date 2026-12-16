@@ -53,10 +53,31 @@ x-node-common: &node-common
     dockerfile: infrastructure/docker/Dockerfile.api.prod
     args:
       GIT_COMMIT: ${GIT_COMMIT:-unknown}
-  env_file:
-    - .env.production
   environment: &node-env
+    JWT_SECRET: ${JWT_SECRET:?required}
+    JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?required}
+    JWT_EXPIRY: ${JWT_EXPIRY:-15m}
+    JWT_REFRESH_EXPIRY: ${JWT_REFRESH_EXPIRY:-7d}
+    WEBHOOK_TRIGGER_SECRET: ${WEBHOOK_TRIGGER_SECRET:?required}
+    CORS_ORIGIN: ${CORS_ORIGIN:?required}
+    WORKFLOW_QUEUE_CONCURRENCY: ${WORKFLOW_QUEUE_CONCURRENCY:-5}
+    SCHEDULER_LEASE_TTL_MS: ${SCHEDULER_LEASE_TTL_MS:-30000}
+    SCHEDULER_LEASE_KEY: ${SCHEDULER_LEASE_KEY:-ekos:scheduler:leader}
+    QUEUE_HEALTH_MAX_WAITING: ${QUEUE_HEALTH_MAX_WAITING:-1000}
+    QUEUE_HEALTH_REQUIRE_WORKERS: ${QUEUE_HEALTH_REQUIRE_WORKERS:-false}
+    QUEUE_METRICS_INTERVAL_MS: ${QUEUE_METRICS_INTERVAL_MS:-15000}
+    HEALTH_PROBE_TIMEOUT_MS: ${HEALTH_PROBE_TIMEOUT_MS:-3000}
+    WORKER_SHUTDOWN_TIMEOUT_MS: ${WORKER_SHUTDOWN_TIMEOUT_MS:-30000}
+    SMTP_HOST: ${SMTP_HOST:-}
+    SMTP_PORT: ${SMTP_PORT:-587}
+    SMTP_USER: ${SMTP_USER:-}
+    SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+    EMAIL_FROM_ADDRESS: ${EMAIL_FROM_ADDRESS:-noreply@example.com}
+    SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL:-}
+    TEAMS_WEBHOOK_URL: ${TEAMS_WEBHOOK_URL:-}
+    LOG_LEVEL: ${LOG_LEVEL:-info}
     NODE_ENV: production
+    REPORTS_STORAGE_PATH: /app/apps/api/storage/reports
     APP_VERSION: ${IMAGE_TAG:-1.0.0}
     GIT_COMMIT: ${GIT_COMMIT:-unknown}
     DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?connection_limit=${DB_POOL_SIZE:-10}&pool_timeout=20
@@ -66,7 +87,7 @@ x-node-common: &node-common
     # Behind the edge proxy: required for correct client IPs in rate limiting
     # and audit logs (see TRUST_PROXY_HOPS in apps/api/src/server.ts).
     TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-1}
-    OTEL_ENABLED: ${OTEL_ENABLED:-true}
+    OTEL_ENABLED: ${OTEL_ENABLED:-false}
     OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
 
 services:
@@ -86,7 +107,7 @@ services:
       web:
         condition: service_healthy
       ai:
-        condition: service_started
+        condition: service_healthy
     ports:
       - '${HTTP_PORT:-80}:80'
       - '${HTTPS_PORT:-443}:443'
@@ -96,7 +117,6 @@ services:
       API_UPSTREAM: api:4000
       AI_UPSTREAM: ai:8000
       WEB_UPSTREAM: web:8080
-      GRAFANA_UPSTREAM: grafana:3000
       NGINX_WORKER_PROCESSES: ${NGINX_WORKER_PROCESSES:-auto}
       NGINX_WORKER_CONNECTIONS: ${NGINX_WORKER_CONNECTIONS:-4096}
       NGINX_CLIENT_MAX_BODY_SIZE: ${MAX_UPLOAD_SIZE:-100m}
@@ -180,8 +200,8 @@ services:
     read_only: true
     tmpfs:
       - /tmp
-      - /var/cache/nginx
-      - /var/run/nginx
+      - /var/cache/nginx:uid=101,gid=101,mode=0750
+      - /var/run/nginx:uid=101,gid=101,mode=0750
     security_opt:
       - no-new-privileges:true
 
@@ -233,7 +253,7 @@ services:
       start_period: 60s
     stop_grace_period: 30s
     deploy:
-      replicas: ${API_REPLICAS:-2}
+      replicas: ${API_REPLICAS:-1}
       resources:
         limits:
           cpus: '${API_CPU_LIMIT:-2}'
@@ -318,11 +338,22 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      chromadb:
+        condition: service_healthy
       neo4j:
         condition: service_healthy
-    env_file:
-      - .env.production
+      api:
+        condition: service_healthy
     environment: &ai-env
+      CORS_ORIGINS: ${CORS_ORIGINS:?required}
+      SAMBANOVA_API_KEY: ${SAMBANOVA_API_KEY:?required}
+      SAMBANOVA_MODEL: ${SAMBANOVA_MODEL:-Meta-Llama-3.1-70B-Instruct}
+      SAMBANOVA_BASE_URL: ${SAMBANOVA_BASE_URL:-https://api.sambanova.ai/v1}
+      HEALTH_PROBE_TIMEOUT_SECONDS: ${HEALTH_PROBE_TIMEOUT_SECONDS:-3}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      ENVIRONMENT: production
+      DEBUG: "false"
+      SECRET_KEY: ${JWT_SECRET:?JWT_SECRET required}
       APP_ENV: production
       APP_VERSION: ${IMAGE_TAG:-1.0.0}
       PROCESS_ROLE: ai
@@ -335,17 +366,21 @@ services:
       NEO4J_USER: ${NEO4J_USER:-neo4j}
       NEO4J_PASSWORD: ${NEO4J_PASSWORD}
       NEO4J_DATABASE: ${NEO4J_DATABASE:-neo4j}
+      ANONYMIZED_TELEMETRY: "false"
+      CHROMA_HOST: chromadb
+      CHROMA_PORT: 8000
+      CHROMA_AUTH_TOKEN: ${CHROMA_AUTH_TOKEN:?required}
       CHROMA_PERSIST_DIRECTORY: /app/apps/ai/storage/chromadb
       BM25_INDEX_CACHE_DIR: /app/apps/ai/storage/bm25_cache
       LLM_PROVIDER: ${LLM_PROVIDER:-sambanova}
       AGENT_LLM_PROVIDER: ${AGENT_LLM_PROVIDER:-sambanova}
-      OTEL_ENABLED: ${OTEL_ENABLED:-true}
+      OTEL_ENABLED: ${OTEL_ENABLED:-false}
       OTEL_SERVICE_NAME: ekos-ai
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
     expose:
       - '8000'
     volumes:
-      - ai_storage:/app/apps/ai/storage
+      - ai_storage:/var/lib/ekos-ai
     networks:
       - backend
     labels:
@@ -354,7 +389,7 @@ services:
       logging_role: 'ai'
     logging: *default-logging
     healthcheck:
-      test: ['CMD', 'curl', '-fsS', 'http://localhost:8000/health']
+      test: ['CMD', 'curl', '-fsS', 'http://localhost:8000/health/ready']
       interval: 30s
       timeout: 10s
       retries: 3
@@ -397,9 +432,7 @@ services:
       redis:
         condition: service_healthy
       ai:
-        condition: service_started
-    env_file:
-      - .env.production
+        condition: service_healthy
     environment:
       <<: *ai-env
       PROCESS_ROLE: ai-worker
@@ -407,7 +440,7 @@ services:
       RUN_MIGRATIONS: 'false'
       OTEL_SERVICE_NAME: ekos-ai-worker
     volumes:
-      - ai_storage:/app/apps/ai/storage
+      - ai_storage:/var/lib/ekos-ai
     networks:
       - backend
     labels:
@@ -586,20 +619,9 @@ services:
       - no-new-privileges:true
 
   # ===========================================================================
-  # ChromaDB (optional, profile: chroma-server)
-  #
-  # The AI service currently uses ChromaDB in EMBEDDED persistent mode - the
-  # index lives on the `ai_storage` volume and there is no server process. This
-  # service is provided for the migration to client/server mode (needed once
-  # AI_REPLICAS > 1, because an embedded index cannot be shared safely between
-  # processes). It is behind a profile so it does not start by default and
-  # cannot be mistaken for the active vector store.
-  #
-  #   docker compose -f docker-compose.prod.yml --profile chroma-server up -d
-  # ===========================================================================
+  # One authenticated index shared by FastAPI and Celery.
   chromadb:
     <<: *default-restart
-    profiles: ['chroma-server']
     image: chromadb/chroma:0.5.20
     container_name: ekos-chromadb
     environment:
@@ -607,7 +629,7 @@ services:
       PERSIST_DIRECTORY: /chroma/chroma
       ANONYMIZED_TELEMETRY: 'FALSE'
       CHROMA_SERVER_AUTHN_PROVIDER: chromadb.auth.token_authn.TokenAuthenticationServerProvider
-      CHROMA_SERVER_AUTHN_CREDENTIALS: ${CHROMA_AUTH_TOKEN:-}
+      CHROMA_SERVER_AUTHN_CREDENTIALS: ${CHROMA_AUTH_TOKEN:?required}
     expose:
       - '8000'
     volumes:
@@ -620,7 +642,7 @@ services:
       logging_role: 'datastore'
     logging: *default-logging
     healthcheck:
-      test: ['CMD-SHELL', 'curl -fsS http://localhost:8000/api/v1/heartbeat || exit 1']
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/heartbeat', timeout=4)"]
       interval: 30s
       timeout: 10s
       retries: 3

@@ -85,3 +85,7 @@ opentelemetry-instrumentation-requests==0.48b0
 opentelemetry-instrumentation-sqlalchemy==0.48b0
 opentelemetry-instrumentation-redis==0.48b0
 opentelemetry-instrumentation-celery==0.48b0
+
+PyJWT==2.10.1
+numpy<2
+posthog>=2.4,<6

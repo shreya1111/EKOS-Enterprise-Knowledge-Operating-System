@@ -21,6 +21,7 @@ export const roleRepository = {
     return await prisma.role.findFirst({
       where: {
         slug,
+        isActive: true,
         organizationId: organizationId || null,
         deletedAt: null,
       },
@@ -57,7 +58,9 @@ export const roleRepository = {
       where: {
         userId,
         organizationId,
+        isActive: true,
         deletedAt: null,
+        role: { isActive: true, deletedAt: null, OR: [{ organizationId }, { organizationId: null, isSystem: true }] },
       },
       include: {
         role: true,

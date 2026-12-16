@@ -40,7 +40,9 @@ class DocumentService:
             raise ValueError(f"File type not allowed: {file.filename}")
         
         # Read file data
-        file_data = await file.read()
+        file_data = await file.read(settings.max_upload_size + 1)
+        if not file_data:
+            raise ValueError("Empty document")
         file_size = len(file_data)
         
         if file_size > settings.max_upload_size:

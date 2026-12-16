@@ -82,6 +82,7 @@ if [ "$RUN_MIGRATIONS" = "true" ]; then
   log "applying Prisma migrations (migrate deploy)"
   cd "$PRISMA_SCHEMA_DIR"
   npx --no-install prisma migrate deploy
+  node /app/apps/api/dist/bootstrap/seed.js --roles-only
   log "migrations applied"
   cd /app
 else

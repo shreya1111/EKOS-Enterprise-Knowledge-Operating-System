@@ -42,7 +42,7 @@ WORKDIR /app
 # keeps schema.prisma free of a deployment-specific `binaryTargets` entry.
 RUN apk add --no-cache openssl
 
-COPY --from=deps /app/node_modules ./node_modules
+COPY --from=deps /app/ ./
 COPY . .
 
 # Prisma Client must be generated before tsc, since the API imports its types.
@@ -50,7 +50,7 @@ WORKDIR /app/apps/api
 RUN npx prisma generate
 
 WORKDIR /app
-RUN npm run build --workspace=@ekos/api
+RUN npm run build --workspace=@ekos/api && npx tsc apps/api/prisma/seed.ts --outDir apps/api/dist/bootstrap --target es2020 --module commonjs --esModuleInterop --skipLibCheck
 
 # ---------- Stage 3: production dependencies only ----------
 FROM node:24-alpine AS prod-deps

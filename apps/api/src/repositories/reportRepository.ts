@@ -1,5 +1,5 @@
 import { prisma } from '@/config/database';
-import { Report, Prisma, ReportStatus } from '@prisma/client';
+import { Report, Prisma } from '@prisma/client';
 
 export const reportRepository = {
   async create(data: Prisma.ReportCreateInput): Promise<Report> {

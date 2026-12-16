@@ -73,7 +73,7 @@ export const KnowledgeGraphPage: React.FC = () => {
         <div>
           <h1 className="text-xl font-semibold text-gray-900">Knowledge Graph Explorer</h1>
           <p className="text-sm text-gray-500">
-            Search entities and explore relationships across your organization's knowledge graph.
+            Search entities and explore relationships across your organization&apos;s knowledge graph.
           </p>
         </div>
 

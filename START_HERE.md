@@ -52,7 +52,7 @@ Use these credentials to log in:
 
 ```
 Email: admin@ekos.com
-Password: Password123
+Password: <set-locally>
 ```
 
 ---
@@ -116,7 +116,7 @@ You should see:
 ```bash
 curl -X POST http://localhost:4000/api/auth/login \
   -H "Content-Type: application/json" \
-  -d "{\"email\":\"admin@ekos.com\",\"password\":\"Password123\"}"
+  -d "{\"email\":\"admin@ekos.com\",\"password\":\"<set-locally>\"}"
 ```
 
 You should get a response with `success: true` and a user object.

@@ -2,14 +2,15 @@
 
 Since Phase 2 already persists chunks in PostgreSQL (`DocumentChunk`), this
 module builds an in-memory BM25 index per organization on first use, caches it
-to disk (pickle) for fast warm restarts, and exposes a `search()` API that
+to disk (JSON) for fast warm restarts, and exposes a `search()` API that
 returns chunk_id -> score pairs. The index is rebuilt when the underlying
 chunk count changes (best-effort, not real-time) or explicitly via
 `rebuild_index()`.
 """
 from typing import List, Dict, Optional, Tuple
 import os
-import pickle
+import json
+import tempfile
 import re
 import threading
 
@@ -61,7 +62,7 @@ class BM25Search:
 
     def _cache_path(self, organization_id: str) -> str:
         safe_id = organization_id.replace("/", "_")
-        return os.path.join(self.cache_dir, f"bm25_{safe_id}.pkl")
+        return os.path.join(self.cache_dir, f"bm25_{safe_id}.json")
 
     def _load_from_disk(self, organization_id: str) -> Optional[_OrgBM25Index]:
         path = self._cache_path(organization_id)
@@ -69,24 +70,18 @@ class BM25Search:
             return None
         try:
             with open(path, "rb") as f:
-                data = pickle.load(f)
-            return _OrgBM25Index(data["bm25"], data["chunk_ids"], data["corpus_size"])
+                data = json.load(f)
+            return _OrgBM25Index(BM25Okapi(data["tokens"]), data["chunk_ids"], len(data["chunk_ids"]))
         except Exception as e:
             logger.warning("Failed to load BM25 index from disk", organization_id=organization_id, error=str(e))
             return None
 
-    def _save_to_disk(self, organization_id: str, index: _OrgBM25Index):
+    def _save_to_disk(self, organization_id: str, index: _OrgBM25Index, tokens):
         path = self._cache_path(organization_id)
         try:
-            with open(path, "wb") as f:
-                pickle.dump(
-                    {
-                        "bm25": index.bm25,
-                        "chunk_ids": index.chunk_ids,
-                        "corpus_size": index.corpus_size,
-                    },
-                    f,
-                )
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.cache_dir, delete=False) as f:
+                json.dump({"tokens": tokens, "chunk_ids": index.chunk_ids}, f)
+            os.replace(f.name, path)
         except Exception as e:
             logger.warning("Failed to persist BM25 index to disk", organization_id=organization_id, error=str(e))
 
@@ -115,7 +110,7 @@ class BM25Search:
 
         index = _OrgBM25Index(bm25, chunk_ids, len(chunk_ids))
         self._indices[organization_id] = index
-        self._save_to_disk(organization_id, index)
+        self._save_to_disk(organization_id, index, tokenized_corpus if any(tokenized_corpus) else [[""]])
 
         logger.info("BM25 index built", organization_id=organization_id, chunks=len(chunk_ids))
         return index

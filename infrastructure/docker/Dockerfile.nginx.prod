@@ -22,7 +22,7 @@ RUN apk add --no-cache curl openssl tzdata
 RUN rm -f /etc/nginx/conf.d/default.conf
 
 COPY infrastructure/nginx/templates/ /etc/nginx/templates/
-COPY infrastructure/docker/entrypoints/nginx-entrypoint.sh /docker-entrypoint.d/05-ekos-bootstrap.sh
+COPY --chmod=755 infrastructure/docker/entrypoints/nginx-entrypoint.sh /docker-entrypoint.d/05-ekos-bootstrap.sh
 
 # Write rendered config to /etc/nginx (not the default /etc/nginx/conf.d) so
 # nginx.conf.template, conf.d/*.template and snippets/*.template each land in

@@ -98,7 +98,7 @@ The repository has been fully stabilized and is now **100% runnable**. All infra
 ### Default Login Credentials
 ```
 Email: admin@ekos.com
-Password: Password123
+Password: <set-locally>
 ```
 
 ---

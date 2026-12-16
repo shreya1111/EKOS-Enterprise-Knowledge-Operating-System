@@ -1,5 +1,6 @@
 """Celery tasks for document processing."""
 from celery import Task, chain
+import numpy as np
 from sqlalchemy.orm import Session
 from datetime import datetime
 import os
@@ -188,7 +189,7 @@ def process_document_task(self, document_id: str):
         
         # Chain to next tasks: chunking -> embedding -> indexing
         result = chain(
-            chunk_document_task.s(document_id),
+            chunk_document_task.s({'clean_text': clean_text}, document_id),
             generate_embeddings_task.s(document_id),
             index_embeddings_task.s(document_id)
         ).apply_async()
@@ -198,7 +199,6 @@ def process_document_task(self, document_id: str):
             'status': 'parsing_completed',
             'pages': len(parsed_doc.pages),
             'word_count': document.word_count,
-            'clean_text': clean_text,
             'chain_id': result.id
         }
         
@@ -506,8 +506,8 @@ def generate_embeddings_task(self, previous_result, document_id: str):
             'status': 'embeddings_generated',
             'successful': result.successful,
             'failed': result.failed,
-            'chunks': successful_chunks,
-            'embeddings': embeddings
+            'chunk_ids': [chunk.id for chunk in successful_chunks],
+            'embeddings': [vector.tolist() for vector in embeddings]
         }
     
     except Exception as e:
@@ -554,8 +554,16 @@ def index_embeddings_task(self, previous_result, document_id: str):
         db.commit()
         
         # Get chunks and embeddings from previous result
-        chunks = previous_result.get('chunks', [])
-        embeddings = previous_result.get('embeddings', [])
+        # Celery uses JSON. Reload tenant-bound rows in this worker's session.
+        ids = previous_result.get('chunk_ids', [])
+        rows = db.query(DocumentChunk).filter(
+            DocumentChunk.document_id == document_id, DocumentChunk.id.in_(ids)
+        ).all()
+        by_id = {row.id: row for row in rows}
+        if len(by_id) != len(ids):
+            raise ValueError('Chunk set changed before indexing')
+        chunks = [by_id[key] for key in ids]
+        embeddings = [np.asarray(v, dtype=np.float32) for v in previous_result.get('embeddings', [])]
         
         if not chunks or not embeddings:
             raise ValueError("No chunks or embeddings in previous result")

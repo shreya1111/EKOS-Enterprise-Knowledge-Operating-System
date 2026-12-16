@@ -25,7 +25,7 @@ Register a new user account.
 ```json
 {
   "email": "user@example.com",
-  "password": "Password123",
+  "password": "<set-locally>",
   "firstName": "John",
   "lastName": "Doe",
   "organizationName": "My Organization" // Optional
@@ -59,7 +59,7 @@ Authenticate and receive access token.
 ```json
 {
   "email": "user@example.com",
-  "password": "Password123"
+  "password": "<set-locally>"
 }
 ```
 

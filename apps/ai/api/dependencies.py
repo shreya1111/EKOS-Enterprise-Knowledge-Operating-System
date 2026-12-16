@@ -18,13 +18,15 @@ def get_current_user(
 ):
     """Extract and validate JWT token, return user info."""
     try:
+        if not settings.secret_key:
+            raise HTTPException(status_code=503, detail="Authentication is not configured")
         token = credentials.credentials
         
         # Decode JWT token (same secret as Node.js API)
         payload = jwt.decode(
             token,
             settings.secret_key,
-            algorithms=["HS256"]
+            algorithms=["HS256"], options={"require": ["exp", "userId"]}
         )
         
         user_id = payload.get("userId")
@@ -79,8 +81,8 @@ def require_organization(
 
     row = db.execute(
         text(
-            'SELECT "isActive" FROM user_organizations '
-            'WHERE "userId" = :user_id AND "organizationId" = :org_id AND "deletedAt" IS NULL'
+            'SELECT m."isActive" FROM user_organizations m JOIN users u ON u.id=m."userId" JOIN organizations o ON o.id=m."organizationId" '
+            'WHERE m."userId" = :user_id AND m."organizationId" = :org_id AND m."deletedAt" IS NULL AND u."isActive" AND o."isActive" AND u."deletedAt" IS NULL AND o."deletedAt" IS NULL'
         ),
         {"user_id": current_user["user_id"], "org_id": x_organization_id},
     ).first()
@@ -105,6 +107,5 @@ def require_organization(
     return x_organization_id
 
 
-# Backward-compatible alias (unauthorized header-only accessor). Not used by
-# any route directly; kept only in case external code imports this name.
+# Legacy routes use the same membership check as newer endpoints.
 get_organization_id = require_organization

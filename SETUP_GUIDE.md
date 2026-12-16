@@ -112,7 +112,7 @@ This creates:
 **Default Test Credentials:**
 ```
 Email: admin@ekos.com
-Password: Password123
+Password: <set-locally>
 ```
 
 ### Step 6: Start Development Servers
@@ -179,7 +179,7 @@ Expected response:
 ```bash
 curl -X POST http://localhost:4000/api/auth/register \
   -H "Content-Type: application/json" \
-  -d "{\"email\":\"test@example.com\",\"password\":\"Password123\",\"firstName\":\"Test\",\"lastName\":\"User\"}"
+  -d "{\"email\":\"test@example.com\",\"password\":\"<set-locally>\",\"firstName\":\"Test\",\"lastName\":\"User\"}"
 ```
 
 ### 3. Test Login with Seeded User
@@ -187,7 +187,7 @@ curl -X POST http://localhost:4000/api/auth/register \
 ```bash
 curl -X POST http://localhost:4000/api/auth/login \
   -H "Content-Type: application/json" \
-  -d "{\"email\":\"admin@ekos.com\",\"password\":\"Password123\"}"
+  -d "{\"email\":\"admin@ekos.com\",\"password\":\"<set-locally>\"}"
 ```
 
 ### 4. Access Frontend
@@ -196,7 +196,7 @@ curl -X POST http://localhost:4000/api/auth/login \
 2. Click "Sign In"
 3. Enter credentials:
    - Email: admin@ekos.com
-   - Password: Password123
+   - Password: <set-locally>
 4. You should be redirected to the dashboard
 
 ## Troubleshooting
@@ -237,7 +237,7 @@ docker ps
 
 2. Check database URL in `apps/api/.env`:
 ```env
-DATABASE_URL=postgresql://ekos:ekos_dev_password@localhost:5432/ekos
+DATABASE_URL=postgresql://ekos:<set-locally>@localhost:5432/ekos
 ```
 
 3. Reset database:

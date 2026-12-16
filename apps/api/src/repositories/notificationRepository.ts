@@ -3,8 +3,6 @@ import {
   Notification,
   NotificationTemplate,
   Prisma,
-  NotificationStatus,
-  NotificationChannel,
 } from '@prisma/client';
 
 export const notificationRepository = {

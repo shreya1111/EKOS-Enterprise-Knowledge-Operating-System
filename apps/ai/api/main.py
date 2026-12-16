@@ -20,7 +20,8 @@ async def lifespan(app: FastAPI):
     logger.info("Starting EKOS Document Intelligence API", version=settings.app_version)
     
     # Initialize database
-    init_db()
+    if settings.environment.lower() != "production":
+        init_db()
     logger.info("Database initialized")
     
     # Initialize ChromaDB connection
@@ -87,6 +88,8 @@ async def log_requests(request: Request, call_next):
         duration=f"{duration:.3f}s"
     )
     
+    if settings.environment.lower() == "production" and response.status_code >= 500:
+        return JSONResponse(status_code=response.status_code, content={"detail": "Service unavailable"})
     return response
 
 
@@ -110,7 +113,7 @@ async def health_check_db():
         logger.error("Database health check failed", error=str(e))
         return JSONResponse(
             status_code=503,
-            content={"status": "unhealthy", "component": "database", "error": str(e)}
+            content={"status": "unhealthy", "component": "database"}
         )
 
 
@@ -126,7 +129,7 @@ async def health_check_redis():
         logger.error("Redis health check failed", error=str(e))
         return JSONResponse(
             status_code=503,
-            content={"status": "unhealthy", "component": "redis", "error": str(e)}
+            content={"status": "unhealthy", "component": "redis"}
         )
 
 

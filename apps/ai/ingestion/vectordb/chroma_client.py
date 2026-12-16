@@ -47,7 +47,9 @@ class ChromaClient:
                 
                 self.client = chromadb.HttpClient(
                     host=self.host,
-                    port=self.port
+                    port=self.port,
+                    headers={"Authorization": f"Bearer {settings.chroma_auth_token}"} if settings.chroma_auth_token else None,
+                    settings=ChromaSettings(anonymized_telemetry=False),
                 )
             else:
                 # Use persistent client for local storage

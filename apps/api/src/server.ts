@@ -27,6 +27,9 @@ function resolveCorsOrigin(): string | string[] {
     .split(',')
     .map((o) => o.trim())
     .filter(Boolean);
+  if (process.env.NODE_ENV === 'production' && (!origins.length || origins.some((origin) =>
+    !origin.startsWith('https://') || origin.includes('*') || new URL(origin).origin !== origin
+  ))) throw new Error('CORS_ORIGIN must contain explicit HTTPS origins');
   return origins.length > 1 ? origins : origins[0] || 'http://localhost:3000';
 }
 

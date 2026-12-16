@@ -347,7 +347,7 @@ This checklist confirms that all required components for Phase 1 have been deliv
 ✅ **Sample Credentials**
 ```
 Email: admin@ekos.com
-Password: Password123
+Password: <set-locally>
 ```
 
 ---

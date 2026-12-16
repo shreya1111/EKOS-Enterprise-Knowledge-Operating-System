@@ -11,7 +11,7 @@ export function validate(schema: ZodSchema) {
         params: req.params,
       });
       next();
-    } catch (error) {
+    } catch {
       next(new ValidationError('Validation failed'));
     }
   };

@@ -51,8 +51,10 @@ export const teamRepository = {
   },
 
   async addMember(teamId: string, userId: string, roleId: string): Promise<TeamMember> {
-    return await prisma.teamMember.create({
-      data: {
+    return await prisma.teamMember.upsert({
+      where: { teamId_userId: { teamId, userId } },
+      update: { deletedAt: null, roleId },
+      create: {
         teamId,
         userId,
         roleId,

@@ -1,4 +1,3 @@
-version: '3.8'
 
 services:
   postgres:
@@ -7,7 +6,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ekos
-      POSTGRES_PASSWORD: ekos_dev_password
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
       POSTGRES_DB: ekos
     ports:
       - '5432:5432'
@@ -46,10 +45,10 @@ services:
         condition: service_healthy
     environment:
       NODE_ENV: development
-      DATABASE_URL: postgresql://ekos:ekos_dev_password@postgres:5432/ekos
+      DATABASE_URL: postgresql://ekos:${POSTGRES_PASSWORD:?required}@postgres:5432/ekos
       REDIS_URL: redis://redis:6379
-      JWT_SECRET: your-super-secret-jwt-key-change-in-production
-      JWT_REFRESH_SECRET: your-super-secret-refresh-key-change-in-production
+      JWT_SECRET: ${JWT_SECRET:?required}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?required}
       PORT: 4000
       # Phase 5: Workflow Automation & Enterprise Analytics
       # BullMQ uses Redis db 3 -- db 0 is the Node cache, db 1/2 are the
@@ -67,7 +66,7 @@ services:
       SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL:-}
       TEAMS_WEBHOOK_URL: ${TEAMS_WEBHOOK_URL:-}
       REPORTS_STORAGE_PATH: ./storage/reports
-      WEBHOOK_TRIGGER_SECRET: ${WEBHOOK_TRIGGER_SECRET:-change-me-in-production}
+      WEBHOOK_TRIGGER_SECRET: ${WEBHOOK_TRIGGER_SECRET:?required}
     ports:
       - '4000:4000'
     volumes:
@@ -101,7 +100,7 @@ services:
     container_name: ekos-neo4j
     restart: unless-stopped
     environment:
-      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-ekos_dev_password}
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:?required}
       NEO4J_dbms_memory_heap_max__size: 1G
       NEO4J_PLUGINS: '["apoc"]'
     ports:
@@ -131,11 +130,11 @@ services:
       neo4j:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql://ekos:ekos_dev_password@postgres:5432/ekos
+      DATABASE_URL: postgresql://ekos:${POSTGRES_PASSWORD:?required}@postgres:5432/ekos
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/1
       CELERY_RESULT_BACKEND: redis://redis:6379/2
-      SECRET_KEY: your-super-secret-jwt-key-change-in-production
+      SECRET_KEY: ${JWT_SECRET:?required}
       CORS_ORIGINS: http://localhost:3000,http://localhost:8000
       CHROMA_PERSIST_DIRECTORY: ./storage/chromadb
       BM25_INDEX_CACHE_DIR: ./storage/bm25_cache
@@ -147,7 +146,7 @@ services:
       # Phase 4: Knowledge Graph & Multi-Agent Intelligence
       NEO4J_URI: bolt://neo4j:7687
       NEO4J_USER: neo4j
-      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-ekos_dev_password}
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD:?required}
       NEO4J_DATABASE: neo4j
       AGENT_LLM_PROVIDER: sambanova
     ports:
@@ -172,11 +171,11 @@ services:
       ai:
         condition: service_started
     environment:
-      DATABASE_URL: postgresql://ekos:ekos_dev_password@postgres:5432/ekos
+      DATABASE_URL: postgresql://ekos:${POSTGRES_PASSWORD:?required}@postgres:5432/ekos
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/1
       CELERY_RESULT_BACKEND: redis://redis:6379/2
-      SECRET_KEY: your-super-secret-jwt-key-change-in-production
+      SECRET_KEY: ${JWT_SECRET:?required}
       CHROMA_PERSIST_DIRECTORY: ./storage/chromadb
       BM25_INDEX_CACHE_DIR: ./storage/bm25_cache
       LLM_PROVIDER: sambanova
@@ -185,7 +184,7 @@ services:
       SAMBANOVA_MODEL: Meta-Llama-3.1-70B-Instruct
       NEO4J_URI: bolt://neo4j:7687
       NEO4J_USER: neo4j
-      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-ekos_dev_password}
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD:?required}
       NEO4J_DATABASE: neo4j
       AGENT_LLM_PROVIDER: sambanova
     volumes:

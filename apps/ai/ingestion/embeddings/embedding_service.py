@@ -3,6 +3,7 @@ from typing import List, Optional
 import numpy as np
 from sentence_transformers import SentenceTransformer
 import torch
+from threading import Lock
 from ingestion.embeddings.gpu_detector import gpu_detector
 from ingestion.embeddings.embedding_cache import embedding_cache
 from utils import logger, settings
@@ -43,26 +44,25 @@ class EmbeddingService:
         else:
             self.device = gpu_detector.get_device()
         
-        # Load model
-        logger.info("Loading embedding model", model=self.model_name, device=str(self.device))
-        
-        try:
-            self.model = SentenceTransformer(self.model_name, device=str(self.device))
-            # Use new method name to avoid FutureWarning
-            if hasattr(self.model, 'get_embedding_dimension'):
-                self.dimension = self.model.get_embedding_dimension()
-            else:
-                self.dimension = self.model.get_sentence_embedding_dimension()
-            
-            logger.info("Embedding model loaded successfully",
-                       model=self.model_name,
-                       dimension=self.dimension,
-                       device=str(self.device))
-        
-        except Exception as e:
-            logger.error("Failed to load embedding model", error=str(e))
-            raise
-    
+        self._model = None
+        self._lock = Lock()
+
+    @property
+    def model(self):
+        # API startup, migrations and queue discovery must work offline.
+        with self._lock:
+            if self._model is None:
+                logger.info("Loading embedding model", model=self.model_name, device=str(self.device))
+                self._model = SentenceTransformer(self.model_name, device=str(self.device))
+            return self._model
+
+    @property
+    def dimension(self):
+        model = self.model
+        if hasattr(model, "get_embedding_dimension"):
+            return model.get_embedding_dimension()
+        return model.get_sentence_embedding_dimension()
+
     def generate_embedding(
         self,
         text: str,

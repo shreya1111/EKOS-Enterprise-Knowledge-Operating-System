@@ -4,7 +4,6 @@ import {
   ApprovalStep,
   Prisma,
   ApprovalStatus,
-  ApprovalStepStatus,
 } from '@prisma/client';
 
 export const approvalRepository = {

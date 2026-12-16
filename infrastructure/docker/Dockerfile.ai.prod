@@ -76,14 +76,18 @@ RUN rm -rf venv .pytest_cache htmlcov .coverage tests \
     && chmod +x /usr/local/bin/ai-entrypoint.sh \
     && mkdir -p storage/documents storage/chromadb storage/bm25_cache \
         storage/embedding_cache storage/hf_cache logs \
-    && chown -R ekos:ekos /app/apps/ai
+    && mkdir -p /var/lib/ekos-ai \
+    && for folder in documents chromadb bm25_cache embedding_cache hf_cache; do \
+         mv "storage/$folder" "/var/lib/ekos-ai/$folder" && ln -s "/var/lib/ekos-ai/$folder" "storage/$folder" || exit 1; \
+       done \
+    && chown -R ekos:ekos /app/apps/ai /var/lib/ekos-ai
 
 # Optional build-time model warm-up. Leave EMBEDDING_MODEL_PRELOAD empty to
 # skip (keeps the image small); set it to bake the model into the layer.
 ARG EMBEDDING_MODEL_PRELOAD=""
 RUN if [ -n "$EMBEDDING_MODEL_PRELOAD" ]; then \
-        python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('$EMBEDDING_MODEL_PRELOAD')" \
-        && chown -R ekos:ekos /app/apps/ai/storage; \
+        python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer(__import__('os').environ['EMBEDDING_MODEL_PRELOAD'])" \
+        && chown -R ekos:ekos /var/lib/ekos-ai; \
     fi
 
 USER ekos

@@ -44,7 +44,7 @@ ENV VITE_API_URL=$VITE_API_URL \
     VITE_APP_VERSION=$VITE_APP_VERSION \
     NODE_ENV=production
 
-COPY --from=deps /app/node_modules ./node_modules
+COPY --from=deps /app/ ./
 COPY . .
 
 # NODE_ENV=production makes some toolchains skip devDependencies; the build

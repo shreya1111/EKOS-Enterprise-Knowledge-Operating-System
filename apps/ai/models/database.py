@@ -5,7 +5,8 @@ from sqlalchemy.orm import sessionmaker
 from contextlib import contextmanager
 import os
 
-DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://ekos:ekos_dev_password@localhost:5432/ekos")
+from utils.config import settings
+DATABASE_URL = settings.database_url
 
 engine = create_engine(
     DATABASE_URL,

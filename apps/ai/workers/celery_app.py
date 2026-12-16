@@ -28,6 +28,4 @@ celery_app.conf.update(
 # Import tasks to register them
 from workers import document_tasks
 
-logger.info("Celery application configured",
-           broker=settings.celery_broker_url,
-           backend=settings.celery_result_backend)
+logger.info("Celery application configured")

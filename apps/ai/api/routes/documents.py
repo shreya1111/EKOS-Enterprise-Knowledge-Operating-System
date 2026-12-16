@@ -54,11 +54,13 @@ async def upload_document(
             message="Document uploaded successfully and queued for processing"
         )
         
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid file type, size or contents") from exc
     except Exception as e:
         logger.error("Document upload failed", error=str(e), exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to upload document: {str(e)}"
+            detail="Failed to upload document"
         )
 
 

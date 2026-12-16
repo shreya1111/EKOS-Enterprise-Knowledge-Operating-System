@@ -162,8 +162,11 @@ async function main() {
 
   console.log('✅ Assigned permissions to roles');
 
+  if (process.argv.includes('--roles-only')) return;
   // Create sample users and organization
-  const hashedPassword = await bcrypt.hash('Password123', 10);
+  const password = process.env.SEED_PASSWORD;
+  if (!password || password.length < 16 || process.env.NODE_ENV === 'production') throw new Error('Development only: set SEED_PASSWORD (16+ characters)');
+  const hashedPassword = await bcrypt.hash(password, 12);
 
   let user1 = await prisma.user.findUnique({ where: { email: 'admin@ekos.com' } });
   if (!user1) {
@@ -294,7 +297,7 @@ async function main() {
   console.log('\n🎉 Seed completed successfully!\n');
   console.log('Sample credentials:');
   console.log('Email: admin@ekos.com');
-  console.log('Password: Password123');
+
 }
 
 main()

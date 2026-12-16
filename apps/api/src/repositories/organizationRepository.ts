@@ -67,6 +67,7 @@ export const organizationRepository = {
       where: {
         userId,
         organizationId,
+        organization: { isActive: true, deletedAt: null },
         deletedAt: null,
       },
       include: {
@@ -80,8 +81,10 @@ export const organizationRepository = {
     organizationId: string,
     roleId: string
   ): Promise<UserOrganization> {
-    return await prisma.userOrganization.create({
-      data: {
+    return await prisma.userOrganization.upsert({
+      where: { userId_organizationId: { userId, organizationId } },
+      update: { deletedAt: null, isActive: true, roleId },
+      create: {
         userId,
         organizationId,
         roleId,

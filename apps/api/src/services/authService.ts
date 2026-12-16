@@ -83,7 +83,7 @@ export const authService = {
   async login(data: LoginInput, ipAddress?: string, userAgent?: string): Promise<AuthTokens & { user: User }> {
     // Find user
     const user = await userRepository.findByEmail(data.email);
-    if (!user) {
+    if (!user || !user.isActive || user.deletedAt) {
       throw new UnauthorizedError('Invalid credentials');
     }
 
@@ -120,7 +120,7 @@ export const authService = {
       refreshToken,
       ipAddress,
       userAgent,
-      expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000), // 7 days
+      expiresAt: new Date((jwtService.verifyRefreshToken(refreshToken) as { exp?: number }).exp! * 1000),
     });
 
     return {
@@ -151,8 +151,9 @@ export const authService = {
       throw new UnauthorizedError('User not found or inactive');
     }
 
-    // Delete old session
-    await sessionRepository.delete(session.id);
+    if (session.userId !== payload.userId || !(await sessionRepository.consume(session.id))) {
+      throw new UnauthorizedError('Invalid refresh token');
+    }
 
     // Generate new tokens
     return await this.generateTokens(user, ipAddress, userAgent);
