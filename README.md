@@ -2,14 +2,15 @@
 
 Enterprise Knowledge Operating System combines a React workspace with an Express API, document processing, retrieval, graph search and workflow automation.
 
-**Release status** — Candidate under verification. Read [the audit](READINESS_REPORT.md) and complete [the release checklist](PRODUCTION_CHECKLIST.md) before allowing real users. Historical phase reports describe earlier snapshots.
+**Release status** — Candidate under verification. Read [the audit](READINESS_REPORT.md) and complete [the release checklist](PRODUCTION_CHECKLIST.md) before allowing real users.
 
 ## Start here
 
 - [Deployment and recovery](DEPLOYMENT.md)
 - [Environment variables](ENVIRONMENT_VARIABLES.md)
 - [Docker topology and diagnostics](DOCKER_SETUP.md)
-- [Earlier development overview](docs/legacy-overview.md)
+- [Development setup](SETUP_GUIDE.md)
+- [Production architecture](docs/ARCHITECTURE_PRODUCTION.md)
 
 ## Local checks
 

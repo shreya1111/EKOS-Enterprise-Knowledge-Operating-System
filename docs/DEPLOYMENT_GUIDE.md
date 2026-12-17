@@ -373,7 +373,7 @@ nullable and backfill first, tighten in the next.
 
 ## Related documents
 
-- [Production README](../PRODUCTION_README.md) — quick reference
+- [Deployment runbook](../DEPLOYMENT.md) — quick reference
 - [Architecture](./ARCHITECTURE_PRODUCTION.md) — deployment and monitoring topology
 - [Runbook](./RUNBOOK.md) — alert-by-alert response procedures
 - [Disaster Recovery](./DISASTER_RECOVERY.md) — RTO/RPO and recovery scenarios
