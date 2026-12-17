@@ -1,3 +1,4 @@
+import { ProtectedRoute } from './components/ProtectedRoute';
 import { it, expect, vi } from 'vitest';
 import { render, fireEvent, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
@@ -45,4 +46,25 @@ it('registers, selects an organization, revokes the server session and logs in a
   submit({email:user.email,password});
   await screen.findByText('Logout');
   expect(useAuthStore.getState().isAuthenticated).toBe(true);
+});
+
+it('waits for workspace creation before loading documents for a solo account', async () => {
+  useOrganizationStore.getState().clearOrganization();
+  const user = { id: 'solo', email: 'solo@example.invalid' };
+  useAuthStore.setState({ isAuthenticated: true });
+  vi.mocked(api.get).mockResolvedValue({ data: { data: { user, organizations: [] } } });
+  const organization = { id: 'new-org', name: 'My workspace' };
+  vi.mocked(api.post).mockResolvedValue({ data: { data: { organization } } });
+  const view = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter initialEntries={['/documents/upload']}>
+        <ProtectedRoute>Upload documents now</ProtectedRoute>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  expect(view.queryByText('Upload documents now')).toBeNull();
+  fireEvent.click(await view.findByRole('button', { name: 'Create workspace' }));
+  await view.findByText('Upload documents now');
+  expect(api.post).toHaveBeenCalledWith('/organizations', { name: 'My workspace' });
+  expect(localStorage.getItem('ekos_organization_id')).toBe('new-org');
 });

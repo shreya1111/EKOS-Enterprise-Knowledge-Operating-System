@@ -23,12 +23,17 @@ async function check(){
   for (const subject of ['oranges','apples']){
     const id=randomUUID();
     const credentials={email:id+'@example.invalid',password:randomUUID()+'Aa1'};
-    await request(app).post('/api/auth/register').send({...credentials,organizationName:'Release '+id,firstName:'Test',lastName:'Owner'}).expect(201);
+    await request(app).post('/api/auth/register').send({...credentials,organizationName:subject==='apples'?undefined:'Release '+id,firstName:'Test',lastName:'Owner'}).expect(201);
     const login=await request(app).post('/api/auth/login').send(credentials).expect(200);
     const cookie=login.headers['set-cookie'][0].split(';')[0];
     const refresh=await request(app).post('/api/auth/refresh').set('Cookie',cookie).expect(200);
     await request(app).post('/api/auth/refresh').set('Cookie',cookie).expect(401);
     const token=refresh.body.data.accessToken;
+    if(subject==='apples'){
+      const before=await request(app).get('/api/organizations').auth(token,{type:'bearer'}).expect(200);
+      assert.equal(before.body.data.organizations.length,0);
+      await request(app).post('/api/organizations').auth(token,{type:'bearer'}).send({name:'Release '+id}).expect(201);
+    }
     const orgs=await request(app).get('/api/organizations').auth(token,{type:'bearer'}).expect(200);
     const org=orgs.body.data.organizations[0].organizationId;
     assert.ok(org);

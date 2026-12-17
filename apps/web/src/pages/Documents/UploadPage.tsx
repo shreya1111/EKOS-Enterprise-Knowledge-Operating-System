@@ -1,3 +1,4 @@
+import axios from 'axios';
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Layout } from '@/components/Layout/Layout';
@@ -31,9 +32,9 @@ export const UploadPage: React.FC = () => {
         // Poll for processing status
         pollProcessingStatus(uploadId, document.id);
       } catch (error: unknown) {
-        const errorMessage = error instanceof Error && (error as any).response?.data?.message 
-          ? (error as any).response.data.message 
-          : 'Upload failed';
+        const data = axios.isAxiosError(error) ? error.response?.data : undefined;
+        const reason = data?.detail ?? data?.message;
+        const errorMessage = typeof reason === 'string' ? reason : 'Upload failed. Please retry.';
         updateUpload(uploadId, {
           status: 'failed',
           error: errorMessage,

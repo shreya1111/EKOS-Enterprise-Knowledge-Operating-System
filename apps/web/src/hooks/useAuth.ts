@@ -150,8 +150,8 @@ export function useAuth() {
 
       setOrganizations(organizations);
 
-      if (organizations.length > 0 && !currentOrganization) {
-        setCurrentOrganization(organizations[0]);
+      if (organizations.length > 0 && (!currentOrganization || !localStorage.getItem('ekos_organization_id'))) {
+        setCurrentOrganization(organizations.find(org => org.id === currentOrganization?.id) ?? organizations[0]);
       }
 
       return organizations;

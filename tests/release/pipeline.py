@@ -63,6 +63,14 @@ with start_worker(celery_app, pool="solo", concurrency=1, perform_ping_check=Fal
         data = ("The orchard policy requires weekly watering of " + person["subject"] + ". ") * 140
         route = "/api/v1/documents/upload"
         files = {"file": ("policy.txt", data.encode(), "text/plain")}
+        if index == 1:
+            import fitz
+            with fitz.open() as pdf:
+                for _ in range(4):
+                    page = pdf.new_page()
+                    assert page.insert_textbox((40, 40, 550, 800), data[:1500], fontsize=11) >= 0
+                files = {"file": ("policy.pdf", pdf.tobytes(), "application/pdf")}
+            assert client.post(route, headers={"Authorization": "Bearer " + person["token"]}, files=files).status_code == 400
         assert client.post(route, headers={**headers, "x-organization-id": other}, files=files).status_code == 403
         response = client.post(route, headers=headers, files=files)
         assert response.status_code == 200, response.status_code
