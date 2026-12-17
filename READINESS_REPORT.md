@@ -1,40 +1,49 @@
-# EKOS deployment readiness audit
+# EKOS release readiness · 17 December 2026
 
-16 December 2026 · deployment-readiness · based on ekos-readiness at bd67c0c
+**Hold public release.** This branch has local verification evidence. No application deployment, cloud resources, registry publication or merge into main occurred.
 
-**Release decision — hold.** This branch is prepared for further integration testing. No application was deployed, no hosting resources were created, and no production data was used. The working copy is an isolated checkout. The original development directory and main branch were preserved.
+## Results
 
-## Evidence
+| Check | Evidence and limits |
+| --- | --- |
+| JavaScript | All six build tasks succeeded. Vitest passed 97 API tests and 2 web tests. Lint finished with 9 web warnings and no errors. Shared-package placeholder commands add no test coverage. |
+| Python | 195 passed, 1 skipped, 17 warnings in 71.62 seconds. The only skip was the existing live SambaNova check in test_rag_e2e_real.py because credentials were absent. No failing tests were disabled. |
+| Graph and agents | The original two phase 4 modules reproduced 4 failures, 12 setup errors and 4 passes. With a healthy Neo4j 5.24 fixture, 19 passed and one reviewer assertion failed. The node increments the revision count on rejection. Routing now allows that last requested revision and ends on a final answer. Empty summaries get a retry message. All 20 passed with real graph operations and mocked model output. Coverage includes graph build, search, neighborhood, path, cross-organization visibility and agent orchestration. |
+| PostgreSQL 16 | Early table creation reproduced Prisma P3005 and duplicate-table errors. The clean runner applies both Prisma migrations, seeds roles, upgrades Alembic through 1d79a945602e and initializes remaining tables in that order. Repeating the sequence left Prisma up to date. This validates fresh installation and repeat execution. Upgrading a populated production database remains pending. |
+| Queues | Reproduced a Redis client dependency conflict with Kombu and pinned redis-py 6.4.0. Real Redis 7 delivered BullMQ in-app notification work through to a PostgreSQL SENT row. A non-eager Celery solo worker consumed ingestion jobs for both tenants. No external notifications were sent. |
+| Documents and RAG | A long sample exceeded the chunk validator limit because token thresholds were multiplied by four. The splitter now uses token units. Two synthetic tenants registered, logged in, rotated refresh tokens and rejected replay. Express identities authenticated FastAPI requests. Cross-tenant uploads returned 403. Each upload was embedded and indexed using BAAI/bge-large-en-v1.5 and embedded Chroma. Search results and citations referenced only the expected document in regular and streamed chat. Generated tokens came from a mock. |
+| Provider | Independent mocked SDK tests cover generation, stream assembly and missing credentials without constructing a network client. Missing credentials previously allowed both agent endpoints to report HTTP 200. Chat, planning and agent chat now signal HTTP 424. SSE returns an error event. Health reports unavailable configuration. The setup message names SAMBANOVA_API_KEY. No key was supplied. **Live SambaNova remains pending by request.** |
+| Web | A jsdom regression exposed a sidebar logout that only cleared local state. The UI now calls the logout API. Registration, organization selection, logout and login were exercised with mocked HTTP. Automatic approval review blocked the Chrome automation attempt. A complete real-browser workflow through the reverse proxy remains pending. |
+| Containers | Built all four production Dockerfiles locally with Buildx. Worker roles share images. An offline AI import initially tried to fetch tokenizer data. The image now caches it during build. Offline checks cover FastAPI and Celery imports, API native bcrypt and Prisma client loading, seed file presence and both Nginx configuration tests. Nginx emitted nonfatal privilege and test certificate warnings. Used CPU dependencies and default Dockerfile options. Optional embedding model preload and a running production stack were not tested. |
 
-| Check | Observed result | Boundary |
-|---|---|---|
-| Node 24 and npm clean install, Prisma generation and validation | Passed | Windows development environment |
-| Turbo production builds | 6 of 6 passed | Includes Vite React and Express TypeScript. Vite warned about plugins and bundle size. |
-| Vitest | 97 API and 1 web passed | Shared package test scripts are placeholders. The web test renders the app. Redis connection warnings occurred in API tests. |
-| Lint | 6 tasks passed, 9 web warnings | Includes hook dependencies and loose types |
-| Python 3.11 | 163 passed, 4 failed, 12 setup errors, 10 skipped, 14 warnings across 189 tests | Offline model cache, SQLite, embedded Chroma. The test run is red. |
-| API and worker imports | 64 FastAPI routes and 6 named Celery tasks registered | Import checks do not prove dependency readiness. |
-| Authentication | Signed Node access token accepted by Python. HTTP registration, login, wrong password, cookie flags, token rotation, replay, logout and inactive account tests passed. | Express persistence mocked. No browser cookie or live session database verification. |
-| Tenant and permission tests | Express membership and role checks, organization URL/header disagreement, foreign team lookup and SQLite Python membership checks passed | Limited paths and roles. Full tenant isolation remains a release gate. |
-| Local document pipeline | FastAPI rejected unauthorized organization headers. Two synthetic organizations uploaded and processed TXT data with BAAI/bge-large-en-v1.5, stored vectors and returned the correct tenant's document for the same query | SQLite and embedded Chroma. Queue submission intercepted and Celery executed eagerly. No live Redis delivery. |
-| SQL | Prisma SQL, PostgreSQL dialect Alembic output and document DDL executed in PGlite, 35 public tables including migration bookkeeping | In-memory SQL check only. Document DDL excluded a duplicate enum already created by Alembic. Corrected Python chat role casing. SQLite is unsuitable for the original PostgreSQL migration defaults. |
-| Infrastructure | All 3 Compose files rendered. Seven Dockerfiles reviewed and local COPY paths checked. Bash syntax checks passed. Fixture secret generator produced 10 values. Preflight rejected placeholders and accepted synthetic configuration. | No running Docker Engine on either available context. No image build, startup, TLS or network proof. Linux dependency dry run resolved 248 packages. |
-| Repository hygiene | Staged filenames and common credential patterns checked. Only example env files tracked. | The checker excludes the lockfile from its token regex. Its single manual scan hit was an integrity hash. No history rewrite or comprehensive historical secret certification. |
+## Reproduce locally
 
-## Fixes in this branch
+Use a clean standalone clone of deployment-readiness with no local secrets or application environment files. Follow [README](README.md#local-checks) to install dependencies, generate Prisma, build and run JS checks, then activate the Python 3.11 environment. With Docker Compose v2, Buildx and a Linux container engine, run from the repository root.
 
-- Removed fallback signing secrets and enforced separate keys. Refresh tokens have unique IDs, digest storage, expiry-based sessions and one-time consumption. Old sessions require login. Added HTTPS origin checks and tightened active membership and resource checks.
-- Fixed missing role initialization, separate migration ownership, Alembic database selection and production document table initialization. Removed demo credentials and made demo seeding development-only.
-- Corrected Celery task signatures and JSON handoff. Replaced serialized Python object caches with JSON and NumPy data, limited reads during upload and redacted internal production error responses. Embedding loading is deferred.
-- Updated container workspace dependencies, proxy bootstrap permissions, per-service configuration, health dependencies, private networking and persistence. The production vector server uses a shared authenticated Chroma index. Previous embedded indexes require reindexing. Disabled API proxy caching and removed the unused required Grafana upstream.
-- Added configuration and index checks, synthetic test coverage, release gates and a manual deployment and recovery runbook.
+~~~bash
+python tests/release/run.py
+python tests/release/images.py
+python infrastructure/scripts/preflight.py --template
+python infrastructure/scripts/check-index.py
+docker pull zricethezav/gitleaks:v8.24.3
+python infrastructure/scripts/audit-history.py
+~~~
 
-## Remaining release gates
+The first command starts only disposable test dependencies bound to loopback. It generates temporary database passwords, clears the provider setting, runs the API pipeline and configured pytest suite, then tears down its randomly named Compose project and volumes. It requires free ports 15432, 16379 and 17687. Never point graph fixtures at a shared database. The image command writes local ekos-check tags. No production stack is started. The history command returns nonzero for Gitleaks findings, including the historical example below.
 
-1. All four failures are in test_phase4_graph_api.py covering graph build, search, neighborhood, paths and tenant isolation. All 12 setup errors come from test_phase4_agents.py requiring Neo4j. The isolated run intentionally used an unavailable endpoint. Retest with disposable Neo4j. Treat these features as unverified.
-2. Ten real-data RAG tests skipped. Other RAG tests include mocks. Test the configured SambaNova model, citations, streaming, real Redis cache, populated PostgreSQL, graph extraction and remote Chroma. Some pre-existing HTTP tests allow authorization errors and therefore cannot prove success.
-3. Build and run the stack on a separate test host. Check clean installation, upgrade, role initialization, Chroma client/server compatibility, graceful termination, queue delivery, restart persistence, report access, notifications, TLS renewal and backup restore. Validate real PDF, office and scanned documents. Optional PaddleOCR was unavailable.
-4. Complete browser workflows, load tests, dependency and container vulnerability review and a historical secret review. Previous repository history includes API logs. Treat backups, cached text, model data and logs as private. Validate role changes and revoked access across every endpoint.
-5. The five requested guides are at the root. Start with DEPLOYMENT.md and record evidence against PRODUCTION_CHECKLIST.md. No external API keys are included.
+## History and sensitive files
 
-The Python suite is defined by apps/ai/pytest.ini. Standalone live diagnostic scripts and infrastructure load generators were not executed against any running installation.
+Reviewed three remote branches and no tags. The baseline contained six reachable commits and 646 distinct blobs. A path and content review plus network-isolated Gitleaks 8.24.3 found the following.
+
+- Commit 7cdaa3b included apps/api/logs/combined.log (1,532 bytes of request metadata) and an empty error.log. They were removed on the readiness line, but remain in history and on main. Treat historical request paths as potentially sensitive.
+- Historical examples, local connection defaults and development seed credentials should be treated as public. Rotate any reused values before release. No confirmed live provider credential, private key, private dataset or uploaded document was identified in the reviewed history.
+- Gitleaks flagged .env.production.example at bd67c0c line 309. Manual review found an empty CHROMA_AUTH_TOKEN assignment. The scanner still reports it. Backup path matches are maintenance scripts and a crontab.
+
+Scanning cannot establish that every secret is absent. Unreachable objects, forks and external logs were outside scope. Coordinate any history rewrite separately with repository owners. No history was rewritten.
+
+## Gates before opening access
+
+1. Configure a provider key privately and rerun live model, streaming, citation accuracy, timeout and provider-error checks with approved synthetic data. Full production preflight requires this value.
+2. Exercise a real browser with HTTPS, proxy routing, refresh and logout, RBAC changes and revocation across tenants. Test remote Chroma, OCR, PDFs and office files, workflows, scheduler, reports and enabled notification channels.
+3. Validate upgrade and restore on a disposable copy, persistence after restarts, queue retries, worker shutdown, load and dependency/image vulnerability reviews. Address historical credential reuse and log exposure.
+4. Use [DEPLOYMENT.md](DEPLOYMENT.md) and [PRODUCTION_CHECKLIST.md](PRODUCTION_CHECKLIST.md) for operator instructions. Record the remaining evidence before release.

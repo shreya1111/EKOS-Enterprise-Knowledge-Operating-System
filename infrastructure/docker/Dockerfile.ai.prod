@@ -30,8 +30,11 @@ WORKDIR /wheels
 
 COPY apps/ai/requirements.txt ./requirements.txt
 
+# The default Compose host has no GPU. Keep CUDA builds opt-in.
+ARG TORCH_INDEX=https://download.pytorch.org/whl/cpu
 RUN pip install --upgrade pip wheel \
-    && pip wheel --wheel-dir /wheels/dist -r requirements.txt
+    && pip download --index-url "$TORCH_INDEX" --no-deps --dest /wheels/torch torch==2.8.0 torchvision==0.23.0
+RUN pip wheel --wheel-dir /wheels/dist /wheels/torch/*.whl -r requirements.txt
 
 # ---------- Stage 2: runtime ----------
 FROM python:3.11-slim AS runtime
@@ -66,6 +69,12 @@ COPY apps/ai/requirements.txt ./requirements.txt
 # install performs no network resolution and cannot drift from the build stage.
 RUN pip install --no-index --find-links=/wheels/dist -r requirements.txt \
     && rm -rf /wheels
+
+# TokenCounter imports this vocabulary during API and worker discovery.
+# Populate the cache while the build has network access.
+ENV TIKTOKEN_CACHE_DIR=/opt/ekos/tiktoken
+RUN python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')" \
+    && chmod -R a+rX /opt/ekos/tiktoken
 
 COPY --chown=ekos:ekos apps/ai/ .
 COPY infrastructure/docker/entrypoints/ai-entrypoint.sh /usr/local/bin/ai-entrypoint.sh

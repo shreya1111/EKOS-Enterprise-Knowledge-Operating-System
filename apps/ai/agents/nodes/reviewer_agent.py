@@ -78,12 +78,6 @@ async def reviewer_agent_node(state: AgentState, config) -> dict:
 def reviewer_route(state: AgentState) -> str:
     """Conditional edge: loop back to summarization for revision, or finish.
     Bounded by `agent_reviewer_max_retries` to prevent infinite loops."""
-    if state.get("final_answer"):
-        return "done"
-
-    revision_count = state.get("revision_count", 0)
-    max_retries = getattr(settings, "agent_reviewer_max_retries", 0)
-    if revision_count >= max_retries:
-        return "done"
-
-    return "revise"
+    # Only the node decides approval. A rejection increments the count BEFORE
+    # routing, so equality still requires one final summarization pass.
+    return "done" if state.get("final_answer") else "revise"

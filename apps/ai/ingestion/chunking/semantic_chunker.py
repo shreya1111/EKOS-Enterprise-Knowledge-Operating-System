@@ -66,8 +66,8 @@ class SemanticChunker:
         
         # Configure text splitter with semantic separators
         self.splitter = RecursiveCharacterTextSplitter(
-            chunk_size=chunk_size * 4,  # Approximate character count (4 chars per token)
-            chunk_overlap=chunk_overlap * 4,
+            chunk_size=chunk_size,  # length_function already counts tokens
+            chunk_overlap=chunk_overlap,
             length_function=lambda x: token_counter.count_tokens(x),
             separators=[
                 "\n\n\n",  # Multiple blank lines (section breaks)

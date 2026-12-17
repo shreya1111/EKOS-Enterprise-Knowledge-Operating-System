@@ -346,7 +346,7 @@ services:
         condition: service_healthy
     environment: &ai-env
       CORS_ORIGINS: ${CORS_ORIGINS:?required}
-      SAMBANOVA_API_KEY: ${SAMBANOVA_API_KEY:?required}
+      SAMBANOVA_API_KEY: ${SAMBANOVA_API_KEY:-}
       SAMBANOVA_MODEL: ${SAMBANOVA_MODEL:-Meta-Llama-3.1-70B-Instruct}
       SAMBANOVA_BASE_URL: ${SAMBANOVA_BASE_URL:-https://api.sambanova.ai/v1}
       HEALTH_PROBE_TIMEOUT_SECONDS: ${HEALTH_PROBE_TIMEOUT_SECONDS:-3}

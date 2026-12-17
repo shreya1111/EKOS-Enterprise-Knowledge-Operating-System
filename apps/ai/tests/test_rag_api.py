@@ -323,3 +323,24 @@ class TestRoutesRegistered:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def test_missing_sambanova_key_returns_safe_error(client):
+    from rag.llm.openai_compatible_provider import OpenAICompatibleProvider
+    missing = OpenAICompatibleProvider("sambanova", "test-model", api_key="")
+    with patch("services.rag_service.get_llm_provider", return_value=missing):
+        result = client.post("/api/v1/chat", json={"message": "Hello"})
+        assert result.status_code == 424
+        assert "SAMBANOVA_API_KEY" in result.json()["detail"]
+        stream = client.post("/api/v1/chat/stream", json={"message": "Hello"})
+        assert "SAMBANOVA_API_KEY" in stream.text
+        assert "error" in stream.text
+
+
+@pytest.mark.parametrize("path", ["plan", "chat"])
+def test_agent_requires_provider_configuration(client, monkeypatch, path):
+    from utils import settings
+    monkeypatch.setattr(settings, "sambanova_api_key", "")
+    response = client.post("/api/v1/agents/" + path, json={"message": "Plan a test"})
+    assert response.status_code == 424
+    assert "SAMBANOVA_API_KEY" in response.json()["detail"]

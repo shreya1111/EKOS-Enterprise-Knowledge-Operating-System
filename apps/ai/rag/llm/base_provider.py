@@ -47,6 +47,11 @@ class LLMProviderError(Exception):
         super().__init__(f"[{provider}] {message}")
 
 
+class ProviderConfigurationError(LLMProviderError):
+    def __init__(self, provider: str):
+        super().__init__(provider, "AI generation unavailable. Configure SAMBANOVA_API_KEY on the server and restart the AI service.")
+
+
 class BaseLLMProvider(ABC):
     """Abstract base class for all LLM providers."""
 

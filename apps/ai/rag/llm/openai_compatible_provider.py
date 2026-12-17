@@ -12,7 +12,7 @@ from openai import AsyncOpenAI, APIError, APITimeoutError, APIConnectionError, R
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
 
 from rag.llm.base_provider import (
-    BaseLLMProvider, LLMMessage, LLMResponse, LLMStreamChunk, LLMProviderError
+    BaseLLMProvider, LLMMessage, LLMResponse, LLMStreamChunk, LLMProviderError, ProviderConfigurationError
 )
 from utils import logger
 
@@ -49,11 +49,18 @@ class OpenAICompatibleProvider(BaseLLMProvider):
             pool=pool_timeout,
         )
         
+        self.client = None
+        if not api_key or not api_key.strip() or api_key.strip().startswith("CHANGE_ME"):
+            return
         self.client = AsyncOpenAI(
-            api_key=api_key or "not-required",  # Ollama does not require a key
+            api_key=api_key.strip(),
             base_url=base_url,
             timeout=httpx_timeout,  # Pass httpx.Timeout object instead of int
         )
+
+    def require_configured(self):
+        if self.client is None:
+            raise ProviderConfigurationError(self.provider_name)
 
     def _to_openai_messages(self, messages: List[LLMMessage]) -> List[dict]:
         return [{"role": m.role, "content": m.content} for m in messages]
@@ -65,6 +72,7 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         reraise=True,
     )
     async def generate(self, messages: List[LLMMessage]) -> LLMResponse:
+        self.require_configured()
         start = time.perf_counter()
 
         try:
@@ -81,9 +89,9 @@ class OpenAICompatibleProvider(BaseLLMProvider):
                 provider=self.provider_name,
                 model=self.model,
                 error_type=error_type,
-                error=str(e),
+                error=type(e).__name__,
             )
-            raise LLMProviderError(self.provider_name, f"{error_type}: {str(e)}", original_error=e) from e
+            raise LLMProviderError(self.provider_name, f"{error_type}: {type(e).__name__}", original_error=e) from e
 
         latency_ms = int((time.perf_counter() - start) * 1000)
         choice = response.choices[0]
@@ -111,6 +119,7 @@ class OpenAICompatibleProvider(BaseLLMProvider):
 
     async def stream(self, messages: List[LLMMessage]) -> AsyncIterator[LLMStreamChunk]:
         """Stream response from OpenAI-compatible API with proper timeout and error handling."""
+        self.require_configured()
         start_time = time.perf_counter()
         stream_start_time = None
         accumulated = ""
@@ -195,12 +204,12 @@ class OpenAICompatibleProvider(BaseLLMProvider):
                         provider=self.provider_name,
                         model=self.model,
                         error_type=type(e).__name__,
-                        error=str(e),
+                        error=type(e).__name__,
                         tokens_yielded=tokens_yielded,
                     )
                     raise LLMProviderError(
                         self.provider_name,
-                        f"Stream failed after {tokens_yielded} tokens: {str(e)}",
+                        f"Stream failed after {tokens_yielded} tokens: {type(e).__name__}",
                         original_error=e
                     ) from e
                 
@@ -227,11 +236,11 @@ class OpenAICompatibleProvider(BaseLLMProvider):
                         model=self.model,
                         max_retries=self.max_retries,
                         error_type=type(e).__name__,
-                        error=str(e),
+                        error=type(e).__name__,
                     )
                     raise LLMProviderError(
                         self.provider_name,
-                        f"Stream initialization failed after {self.max_retries} retries: {str(e)}",
+                        f"Stream initialization failed after {self.max_retries} retries: {type(e).__name__}",
                         original_error=e
                     ) from e
                     
@@ -243,12 +252,12 @@ class OpenAICompatibleProvider(BaseLLMProvider):
                     provider=self.provider_name,
                     model=self.model,
                     error_type=error_type,
-                    error=str(e),
+                    error=type(e).__name__,
                     tokens_yielded=tokens_yielded if first_token_received else 0,
                 )
                 raise LLMProviderError(
                     self.provider_name,
-                    f"{error_type}: {str(e)}",
+                    f"{error_type}: {type(e).__name__}",
                     original_error=e
                 ) from e
                 
@@ -259,16 +268,18 @@ class OpenAICompatibleProvider(BaseLLMProvider):
                     provider=self.provider_name,
                     model=self.model,
                     error_type=type(e).__name__,
-                    error=str(e),
+                    error=type(e).__name__,
                     tokens_yielded=tokens_yielded if first_token_received else 0,
                 )
                 raise LLMProviderError(
                     self.provider_name,
-                    f"Unexpected error: {str(e)}",
+                    f"Unexpected error: {type(e).__name__}",
                     original_error=e
                 ) from e
 
     async def health_check(self) -> bool:
+        if self.client is None:
+            return False
         try:
             await self.client.chat.completions.create(
                 model=self.model,
@@ -277,5 +288,5 @@ class OpenAICompatibleProvider(BaseLLMProvider):
             )
             return True
         except Exception as e:
-            logger.warning("LLM health check failed", provider=self.provider_name, error=str(e))
+            logger.warning("LLM health check failed", provider=self.provider_name, error=type(e).__name__)
             return False

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuth } from '@/hooks/useAuth';
 import { useOrganizationStore } from '@/stores/organizationStore';
 
 interface NavItem {
@@ -164,13 +164,12 @@ interface SidebarProps {
 
 export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
   const location = useLocation();
-  const { user, clearAuth } = useAuthStore();
+  const { user, logout } = useAuth();
   const { currentOrganization } = useOrganizationStore();
   const [collapsed, setCollapsed] = useState(false);
 
   const handleLogout = () => {
-    clearAuth();
-    window.location.href = '/login';
+    logout();
   };
 
   return (

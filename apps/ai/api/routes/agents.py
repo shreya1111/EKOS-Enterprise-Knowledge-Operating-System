@@ -16,9 +16,17 @@ from agents.models import (
     AgentStateResponse,
 )
 from rag.cache import rate_limiter
+from rag.llm.base_provider import ProviderConfigurationError
 from utils import logger, settings
 
 router = APIRouter(prefix="/agents", tags=["multi-agent"])
+
+
+def _require_generation():
+    key = (settings.sambanova_api_key or "").strip()
+    if not key or key.startswith("CHANGE_ME"):
+        raise HTTPException(status_code=424, detail=str(ProviderConfigurationError("sambanova")))
+
 
 
 @router.post("/chat", response_model=AgentChatResponse)
@@ -37,6 +45,7 @@ async def agent_chat(
     if not allowed:
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Agent chat rate limit exceeded")
 
+    _require_generation()
     try:
         return await agent_service.chat(
             db=db, organization_id=organization_id, user_id=current_user["user_id"],
@@ -56,6 +65,7 @@ async def agent_plan(
     organization_id: str = Depends(require_organization),
 ):
     """Planning-only endpoint: breaks a query into subtasks without executing them."""
+    _require_generation()
     try:
         return await agent_service.plan(message=request.message)
     except Exception as e:

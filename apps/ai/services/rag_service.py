@@ -17,6 +17,7 @@ from rag.models import (
 from rag.retriever import retriever
 from rag.prompt import prompt_builder
 from rag.llm import get_llm_provider
+from rag.llm.base_provider import ProviderConfigurationError
 from rag.llm.base_provider import LLMMessage
 from rag.citations import citation_engine
 from rag.memory import session_manager
@@ -64,6 +65,8 @@ class RAGService:
         model: Optional[str] = None,
     ) -> ChatResponse:
         """Full non-streaming chat turn: retrieve -> prompt -> generate -> cite -> persist."""
+        provider = get_llm_provider(name=provider_name, model=model)
+        provider.require_configured()
         start = time.perf_counter()
 
         session = session_manager.get_or_create_session(db, organization_id, user_id, session_id)
@@ -79,7 +82,6 @@ class RAGService:
             conversation_history=history,
         )
 
-        provider = get_llm_provider(name=provider_name, model=model)
 
         try:
             llm_response = await provider.generate(messages)
@@ -138,6 +140,12 @@ class RAGService:
         (`data: {...}\\n\\n`) so this can be plugged directly into a
         FastAPI `StreamingResponse(media_type="text/event-stream")`.
         """
+        provider = get_llm_provider(name=provider_name, model=model)
+        try:
+            provider.require_configured()
+        except ProviderConfigurationError as exc:
+            yield self._sse(StreamEvent(type=StreamEventType.ERROR, data={"message": str(exc)}))
+            return
         start = time.perf_counter()
 
         session = session_manager.get_or_create_session(db, organization_id, user_id, session_id)
@@ -161,7 +169,6 @@ class RAGService:
             conversation_history=history,
         )
 
-        provider = get_llm_provider(name=provider_name, model=model)
 
         session_manager.add_message(db, session, MessageRole.USER, message)
 
@@ -241,6 +248,8 @@ class RAGService:
         model: Optional[str] = None,
     ) -> ChatResponse:
         """Regenerate a previous assistant response using the same retrieved context."""
+        provider = get_llm_provider(name=provider_name, model=model)
+        provider.require_configured()
         session = session_manager.get_session(db, session_id, organization_id, user_id)
         if not session:
             raise ValueError("Session not found")
@@ -274,7 +283,6 @@ class RAGService:
             conversation_history=prior_history,
         )
 
-        provider = get_llm_provider(name=provider_name, model=model)
         llm_response = await provider.generate(messages)
 
         all_citations = citation_engine.build_citations(retrieval.results)

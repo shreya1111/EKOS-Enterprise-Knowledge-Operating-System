@@ -1,0 +1,32 @@
+services:
+  neo4j:
+    image: neo4j:5.24-community
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:?set a disposable password}
+      NEO4J_server_memory_heap_max__size: 512m
+      NEO4J_server_memory_heap_initial__size: 256m
+      NEO4J_server_memory_pagecache_size: 128m
+    ports: ["127.0.0.1:17687:7687"]
+    healthcheck:
+      test: ["CMD-SHELL", "cypher-shell -u neo4j -p \"$${NEO4J_AUTH#*/}\" 'RETURN 1'"]
+      interval: 10s
+      timeout: 12s
+      retries: 12
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ekos_test
+      POSTGRES_DB: ekos_release
+      POSTGRES_PASSWORD: ${PGPASSWORD:?set a disposable password}
+    ports: ["127.0.0.1:15432:5432"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "ekos_test"]
+      interval: 3s
+      retries: 15
+  redis:
+    image: redis:7-alpine
+    ports: ["127.0.0.1:16379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      retries: 15

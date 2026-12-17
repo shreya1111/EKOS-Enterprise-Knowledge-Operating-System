@@ -14,6 +14,8 @@ from rag.models import (
 from rag.cache import rate_limiter
 from utils import logger, settings
 
+from rag.llm.base_provider import ProviderConfigurationError
+
 router = APIRouter(tags=["chat"])
 
 
@@ -59,6 +61,8 @@ async def chat(
             model=request.model,
         )
 
+    except ProviderConfigurationError as exc:
+        raise HTTPException(status_code=424, detail=str(exc)) from exc
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 

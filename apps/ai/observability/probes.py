@@ -128,14 +128,14 @@ def _llm_status() -> Dict[str, Any]:
     provider = getattr(settings, "llm_provider", os.getenv("LLM_PROVIDER", "sambanova"))
     api_key = getattr(settings, "sambanova_api_key", os.getenv("SAMBANOVA_API_KEY", "")) or ""
 
-    configured = bool(api_key.strip())
+    configured = bool(api_key.strip()) and not api_key.strip().startswith("CHANGE_ME")
     dependency_up.labels(dependency="llm_config").set(1 if configured else 0)
 
     return {
         "status": "healthy" if configured else "unhealthy",
         "provider": provider,
         "configured": configured,
-        "note": "configuration check only; provider health is derived from request metrics",
+        "note": "configuration only, no live request" if configured else "Configure SAMBANOVA_API_KEY and restart the AI service",
     }
 
 

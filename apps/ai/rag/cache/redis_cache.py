@@ -1,12 +1,13 @@
 """Generic async Redis cache client for the RAG pipeline.
 
 This is intentionally independent from `ingestion/embeddings/embedding_cache.py`
-(which is a filesystem pickle cache for embedding vectors). This module provides
+(which is a filesystem NumPy cache for embedding vectors). This module provides
 a lightweight async JSON cache used for query results, LLM responses, and
 rate limiting within Phase 3.
 """
 from typing import Optional, Any
 import json
+import asyncio
 
 import redis.asyncio as aioredis
 
@@ -19,6 +20,7 @@ class RedisCache:
     def __init__(self, redis_url: Optional[str] = None):
         self.redis_url = redis_url or settings.redis_url
         self._client: Optional[aioredis.Redis] = None
+        self._loop = None
         self.enabled = settings.rag_cache_enabled
 
     async def get_client(self) -> Optional[aioredis.Redis]:
@@ -26,6 +28,10 @@ class RedisCache:
         if not self.enabled:
             return None
 
+        loop = asyncio.get_running_loop()
+        if self._loop is not loop:
+            self._client = None
+            self._loop = loop
         if self._client is None:
             try:
                 self._client = aioredis.from_url(

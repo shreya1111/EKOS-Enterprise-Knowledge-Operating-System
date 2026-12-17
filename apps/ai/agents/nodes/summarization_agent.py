@@ -74,7 +74,7 @@ async def summarization_agent_node(state: AgentState, config) -> dict:
     with timed_node() as timer:
         try:
             response = await provider.generate(messages)
-            draft = response.content
+            draft = (response.content or "").strip() or "The model returned an empty response. Please try again."
         except LLMProviderError as e:
             logger.error("Summarization agent LLM call failed", error=str(e))
             draft = (

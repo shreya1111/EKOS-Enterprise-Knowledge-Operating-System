@@ -115,3 +115,13 @@ class TestChunkValidator:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def test_long_policy_does_not_exceed_token_limit():
+    from ingestion.chunking import semantic_chunker
+    chunks = semantic_chunker.chunk_document(
+        text="The orchard policy requires weekly watering of oranges. " * 140,
+        document_id="synthetic",
+    )
+    assert len(chunks) > 1
+    assert max(chunk.metadata.token_count for chunk in chunks) <= semantic_chunker.max_chunk_size
