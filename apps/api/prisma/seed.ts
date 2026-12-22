@@ -96,6 +96,20 @@ async function main() {
     { name: 'Create Teams', slug: 'team:create', resource: 'team', action: 'create' },
     { name: 'Update Teams', slug: 'team:update', resource: 'team', action: 'update' },
     { name: 'Delete Teams', slug: 'team:delete', resource: 'team', action: 'delete' },
+    // Phase 5: Workflow Automation & Enterprise Analytics permissions
+    { name: 'View Workflows', slug: 'workflow:view', resource: 'workflow', action: 'view' },
+    { name: 'Create Workflows', slug: 'workflow:create', resource: 'workflow', action: 'create' },
+    { name: 'Update Workflows', slug: 'workflow:update', resource: 'workflow', action: 'update' },
+    { name: 'Delete Workflows', slug: 'workflow:delete', resource: 'workflow', action: 'delete' },
+    { name: 'Execute Workflows', slug: 'workflow:execute', resource: 'workflow', action: 'execute' },
+    { name: 'View Approvals', slug: 'approval:view', resource: 'approval', action: 'view' },
+    { name: 'Create Approvals', slug: 'approval:create', resource: 'approval', action: 'create' },
+    { name: 'Decide Approvals', slug: 'approval:decide', resource: 'approval', action: 'decide' },
+    { name: 'View Analytics', slug: 'analytics:view', resource: 'analytics', action: 'view' },
+    { name: 'View Reports', slug: 'report:view', resource: 'report', action: 'view' },
+    { name: 'Generate Reports', slug: 'report:generate', resource: 'report', action: 'generate' },
+    { name: 'Send Notifications', slug: 'notification:send', resource: 'notification', action: 'send' },
+    { name: 'Manage Notification Templates', slug: 'notification:manage_templates', resource: 'notification', action: 'manage_templates' },
   ];
 
   const createdPermissions = [];
@@ -148,8 +162,11 @@ async function main() {
 
   console.log('✅ Assigned permissions to roles');
 
+  if (process.argv.includes('--roles-only')) return;
   // Create sample users and organization
-  const hashedPassword = await bcrypt.hash('Password123', 10);
+  const password = process.env.SEED_PASSWORD;
+  if (!password || password.length < 16 || process.env.NODE_ENV === 'production') throw new Error('Development only: set SEED_PASSWORD (16+ characters)');
+  const hashedPassword = await bcrypt.hash(password, 12);
 
   let user1 = await prisma.user.findUnique({ where: { email: 'admin@ekos.com' } });
   if (!user1) {
@@ -280,7 +297,7 @@ async function main() {
   console.log('\n🎉 Seed completed successfully!\n');
   console.log('Sample credentials:');
   console.log('Email: admin@ekos.com');
-  console.log('Password: Password123');
+
 }
 
 main()

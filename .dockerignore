@@ -1,0 +1,112 @@
+# =============================================================================
+# Docker build context exclusions
+#
+# All production Dockerfiles use the repository root as build context (they
+# need the workspace manifests + lockfile), so trimming the context matters
+# for both build speed and for keeping secrets out of image layers.
+# =============================================================================
+
+# --- Dependencies / build output (reinstalled or rebuilt inside the image) ---
+node_modules
+**/node_modules
+dist
+**/dist
+build
+**/build
+.next
+.turbo
+**/.turbo
+*.tsbuildinfo
+
+# --- Python artefacts ---
+**/__pycache__
+**/*.py[cod]
+**/venv
+**/.venv
+**/*.egg-info
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/htmlcov
+**/.coverage
+coverage
+
+# --- Secrets: never copy these into a layer ---
+# Runtime configuration is injected as environment variables by the
+# orchestrator, so no .env file (including examples) belongs in an image.
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+secrets/
+
+# --- Local runtime state ---
+apps/ai/storage/*
+!apps/ai/storage/*.py
+apps/api/storage
+apps/api/logs
+**/logs
+*.log
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+backups/
+
+# --- VCS / editor / CI ---
+.git
+.gitignore
+.github
+.vscode
+.idea
+*.swp
+
+# --- Docs and reports (not needed at runtime) ---
+docs
+*.md
+**/*.md
+
+# --- Monitoring/compose files are bind-mounted, not baked in ---
+docker-compose*.yml
+infrastructure/monitoring
+infrastructure/load-testing
+infrastructure/backup
+
+apps/ai/storage/documents/
+**/*.db
+
+**/datasets/
+**/uploads/
+**/storage/documents/
+**/storage/chromadb/
+**/storage/bm25_cache/
+**/storage/embedding_cache/
+**/logs/
+**/*.log
+**/*.sqlite*
+**/*.db
+**/*.dump
+**/*.pem
+**/*.key
+**/*.pkl
+**/*.parquet
+**/*.xlsx
+**/*.pdf
+**/*.docx
+**/*.csv
+**/*.env
+**/.env.*
+
+**/storage/hf_cache/
+**/storage/reports/
+**/storage/bm25_cache/
+**/*credentials*.json
+**/*.safetensors
+**/*.pt
+**/*.dump.gz
+**/*.sql.gz
+**/*.tar.gz
+**/.env.*.bak*
+**/.env.*.tmp

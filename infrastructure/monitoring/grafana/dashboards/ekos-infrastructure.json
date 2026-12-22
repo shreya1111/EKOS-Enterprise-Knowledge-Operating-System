@@ -1,0 +1,359 @@
+{
+  "uid": "ekos-infra",
+  "title": "EKOS / 5. Infrastructure & Datastores",
+  "description": "Host and per-container resources plus Postgres, Redis, Neo4j and the edge. Container-level panels come from cAdvisor because host metrics alone cannot answer 'which service consumed it?'.",
+  "tags": ["ekos", "infrastructure", "postgres", "redis", "nginx"],
+  "timezone": "browser",
+  "editable": false,
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": { "from": "now-6h", "to": "now" },
+  "templating": {
+    "list": [
+      {
+        "name": "container",
+        "label": "Container",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+        "query": "label_values(container_memory_working_set_bytes{name!=\"\"}, name)",
+        "refresh": 2,
+        "includeAll": true,
+        "multi": true,
+        "current": { "text": "All", "value": "$__all" }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "type": "row",
+      "title": "Host",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 1,
+      "type": "gauge",
+      "title": "Host CPU",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 6, "w": 6, "x": 0, "y": 1 },
+      "targets": [{ "refId": "A", "expr": "ekos:host_cpu_utilisation", "legendFormat": "cpu" }],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 0.85 }, { "color": "red", "value": 0.95 }] }
+        },
+        "overrides": []
+      },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "showThresholdLabels": false, "showThresholdMarkers": true }
+    },
+    {
+      "id": 2,
+      "type": "gauge",
+      "title": "Host Memory",
+      "description": "Based on MemAvailable rather than MemFree: Linux uses free memory for page cache, so MemFree looks alarming on a perfectly healthy host.",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 6, "w": 6, "x": 6, "y": 1 },
+      "targets": [{ "refId": "A", "expr": "ekos:host_memory_utilisation", "legendFormat": "memory" }],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 0.85 }, { "color": "red", "value": 0.95 }] }
+        },
+        "overrides": []
+      },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "showThresholdMarkers": true }
+    },
+    {
+      "id": 3,
+      "type": "bargauge",
+      "title": "Disk Utilisation by Mount",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 6, "w": 6, "x": 12, "y": 1 },
+      "targets": [{ "refId": "A", "expr": "ekos:host_disk_utilisation", "legendFormat": "{{mountpoint}}" }],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 0.8 }, { "color": "red", "value": 0.9 }] }
+        },
+        "overrides": []
+      },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "displayMode": "gradient", "orientation": "horizontal" }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Disk Space Forecast",
+      "description": "predict_linear over a 6h window projected 24h ahead. Crossing zero means the DiskWillFillIn24h alert is about to fire; catching slow growth early beats reacting at 90%.",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 6, "w": 6, "x": 18, "y": 1 },
+      "targets": [
+        { "refId": "A", "expr": "node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay|squashfs\"}", "legendFormat": "{{mountpoint}} available" },
+        { "refId": "B", "expr": "predict_linear(node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay|squashfs\"}[6h], 24 * 3600)", "legendFormat": "{{mountpoint}} in 24h" }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "bytes", "custom": { "drawStyle": "line", "fillOpacity": 5, "lineWidth": 1 } },
+        "overrides": [
+          { "matcher": { "id": "byRegexp", "options": ".*in 24h" }, "properties": [{ "id": "custom.lineStyle", "value": { "fill": "dash", "dash": [8, 4] } }] }
+        ]
+      },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "type": "row",
+      "title": "Containers",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 7 },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "CPU by Container (cores)",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "targets": [
+        { "refId": "A", "expr": "topk(12, ekos:container_cpu_cores{name=~\"$container\"})", "legendFormat": "{{name}}" }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "none", "decimals": 3, "custom": { "drawStyle": "line", "fillOpacity": 20, "lineWidth": 1, "stacking": { "mode": "normal", "group": "A" } } },
+        "overrides": []
+      },
+      "options": { "legend": { "displayMode": "table", "placement": "right", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi", "sort": "desc" } }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Memory by Container (working set)",
+      "description": "Working set, not RSS: it excludes reclaimable page cache and is the figure the kernel OOM killer actually acts on.",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "targets": [
+        { "refId": "A", "expr": "topk(12, ekos:container_memory_bytes{name=~\"$container\"})", "legendFormat": "{{name}}" },
+        { "refId": "B", "expr": "container_spec_memory_limit_bytes{name=~\"$container\"} > 0", "legendFormat": "{{name}} limit" }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "bytes", "custom": { "drawStyle": "line", "fillOpacity": 20, "lineWidth": 1 } },
+        "overrides": [
+          { "matcher": { "id": "byRegexp", "options": ".*limit" }, "properties": [{ "id": "custom.lineStyle", "value": { "fill": "dash", "dash": [6, 4] } }, { "id": "custom.fillOpacity", "value": 0 }] }
+        ]
+      },
+      "options": { "legend": { "displayMode": "table", "placement": "right", "calcs": ["last", "max"] }, "tooltip": { "mode": "multi", "sort": "desc" } }
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Container Restarts",
+      "description": "Derived from start-time changes. With `restart: unless-stopped` a crash loop is otherwise invisible - the container appears up between restarts.",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 16 },
+      "targets": [
+        { "refId": "A", "expr": "changes(container_start_time_seconds{name=~\"$container\"}[15m])", "legendFormat": "{{name}}" }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short", "custom": { "drawStyle": "bars", "fillOpacity": 80, "lineWidth": 1 } },
+        "overrides": []
+      },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["sum"] }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Container Network I/O",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 16 },
+      "targets": [
+        { "refId": "A", "expr": "sum by (name) (rate(container_network_receive_bytes_total{name=~\"$container\"}[5m]))", "legendFormat": "{{name}} rx" },
+        { "refId": "B", "expr": "-sum by (name) (rate(container_network_transmit_bytes_total{name=~\"$container\"}[5m]))", "legendFormat": "{{name}} tx" }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "Bps", "custom": { "drawStyle": "line", "fillOpacity": 20, "lineWidth": 1 } },
+        "overrides": []
+      },
+      "options": { "legend": { "displayMode": "table", "placement": "right", "calcs": ["mean"] }, "tooltip": { "mode": "multi", "sort": "desc" } }
+    },
+    {
+      "type": "row",
+      "title": "PostgreSQL",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 23 },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 20,
+      "type": "timeseries",
+      "title": "Connections vs max_connections",
+      "description": "Prisma and SQLAlchemy each keep their own pool per replica, so total connections grow with replica count. Exhaustion presents as request timeouts, not database errors.",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 24 },
+      "targets": [
+        { "refId": "A", "expr": "sum by (state) (pg_stat_activity_count)", "legendFormat": "{{state}}" },
+        { "refId": "B", "expr": "max(pg_settings_max_connections)", "legendFormat": "max_connections" }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short", "custom": { "drawStyle": "line", "fillOpacity": 20, "lineWidth": 1, "stacking": { "mode": "normal", "group": "A" } } },
+        "overrides": [
+          { "matcher": { "id": "byName", "options": "max_connections" }, "properties": [{ "id": "custom.stacking", "value": { "mode": "none" } }, { "id": "custom.lineStyle", "value": { "fill": "dash", "dash": [8, 4] } }, { "id": "color", "value": { "mode": "fixed", "fixedColor": "red" } }, { "id": "custom.fillOpacity", "value": 0 }] }
+        ]
+      },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["last", "max"] }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "Transaction and Tuple Throughput",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 24 },
+      "targets": [
+        { "refId": "A", "expr": "sum(rate(pg_stat_database_xact_commit[5m]))", "legendFormat": "commits/s" },
+        { "refId": "B", "expr": "sum(rate(pg_stat_database_xact_rollback[5m]))", "legendFormat": "rollbacks/s" },
+        { "refId": "C", "expr": "sum(rate(pg_stat_database_tup_returned[5m]))", "legendFormat": "tuples returned/s" }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short", "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1 } },
+        "overrides": [
+          { "matcher": { "id": "byName", "options": "rollbacks/s" }, "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "red" } }] },
+          { "matcher": { "id": "byName", "options": "tuples returned/s" }, "properties": [{ "id": "custom.axisPlacement", "value": "right" }] }
+        ]
+      },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean"] }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 22,
+      "type": "timeseries",
+      "title": "Cache Hit Ratio and Longest Transaction",
+      "description": "A cache hit ratio below ~0.99 on an OLTP workload means shared_buffers is too small for the working set. Long transactions block autovacuum, which degrades the whole database over time.",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 24 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(pg_stat_database_blks_hit[5m])) / clamp_min(sum(rate(pg_stat_database_blks_hit[5m])) + sum(rate(pg_stat_database_blks_read[5m])), 1)",
+          "legendFormat": "cache hit ratio"
+        },
+        { "refId": "B", "expr": "max(pg_stat_activity_max_tx_duration)", "legendFormat": "longest tx" }
+      ],
+      "fieldConfig": {
+        "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 2 } },
+        "overrides": [
+          { "matcher": { "id": "byName", "options": "cache hit ratio" }, "properties": [{ "id": "unit", "value": "percentunit" }, { "id": "max", "value": 1 }] },
+          { "matcher": { "id": "byName", "options": "longest tx" }, "properties": [{ "id": "unit", "value": "s" }, { "id": "custom.axisPlacement", "value": "right" }] }
+        ]
+      },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "type": "row",
+      "title": "Redis and Edge",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 31 },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 30,
+      "type": "timeseries",
+      "title": "Redis Memory and Keys by DB",
+      "description": "db 0 = Node cache, db 1/2 = Celery broker/backend, db 3 = BullMQ. Splitting by db shows which subsystem is growing.",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 32 },
+      "targets": [
+        { "refId": "A", "expr": "redis_memory_used_bytes", "legendFormat": "used" },
+        { "refId": "B", "expr": "redis_memory_max_bytes > 0", "legendFormat": "maxmemory" },
+        { "refId": "C", "expr": "sum by (db) (redis_db_keys)", "legendFormat": "keys {{db}}" }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "bytes", "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1 } },
+        "overrides": [
+          { "matcher": { "id": "byRegexp", "options": "keys.*" }, "properties": [{ "id": "unit", "value": "short" }, { "id": "custom.axisPlacement", "value": "right" }] },
+          { "matcher": { "id": "byName", "options": "maxmemory" }, "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "red" } }, { "id": "custom.lineStyle", "value": { "fill": "dash", "dash": [8, 4] } }] }
+        ]
+      },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["last", "max"] }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 31,
+      "type": "timeseries",
+      "title": "Redis Throughput, Clients and Evictions",
+      "description": "Any eviction is significant here: with BullMQ sharing the instance, an eviction is not a cache miss - it can drop a pending job.",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 32 },
+      "targets": [
+        { "refId": "A", "expr": "rate(redis_commands_processed_total[5m])", "legendFormat": "commands/s" },
+        { "refId": "B", "expr": "redis_connected_clients", "legendFormat": "clients" },
+        { "refId": "C", "expr": "rate(redis_evicted_keys_total[5m])", "legendFormat": "evictions/s" },
+        { "refId": "D", "expr": "rate(redis_rejected_connections_total[5m])", "legendFormat": "rejected/s" }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short", "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1 } },
+        "overrides": [
+          { "matcher": { "id": "byRegexp", "options": "(evictions|rejected).*" }, "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "red" } }, { "id": "custom.fillOpacity", "value": 50 }] }
+        ]
+      },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 32,
+      "type": "timeseries",
+      "title": "NGINX Connections and Cache",
+      "description": "accepted minus handled being non-zero means connections are dropped before a response, usually worker_connections or fd exhaustion.",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 32 },
+      "targets": [
+        { "refId": "A", "expr": "rate(nginx_connections_accepted[5m])", "legendFormat": "accepted/s" },
+        { "refId": "B", "expr": "rate(nginx_connections_handled[5m])", "legendFormat": "handled/s" },
+        { "refId": "C", "expr": "nginx_connections_active", "legendFormat": "active" },
+        { "refId": "D", "expr": "rate(nginx_http_requests_total[5m])", "legendFormat": "requests/s" }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short", "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1 } },
+        "overrides": []
+      },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 40,
+      "type": "stat",
+      "title": "TLS Certificate Expiry",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 5, "w": 8, "x": 0, "y": 39 },
+      "targets": [
+        { "refId": "A", "expr": "(probe_ssl_earliest_cert_expiry - time()) / 86400", "legendFormat": "{{instance}}" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "d",
+          "decimals": 1,
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "red", "value": null }, { "color": "orange", "value": 14 }, { "color": "green", "value": 30 }] }
+        },
+        "overrides": []
+      },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": true }, "colorMode": "background", "graphMode": "none" }
+    },
+    {
+      "id": 41,
+      "type": "logs",
+      "title": "Edge Access Log - Errors Only",
+      "datasource": { "type": "loki", "uid": "LOKI" },
+      "gridPos": { "h": 9, "w": 16, "x": 8, "y": 39 },
+      "targets": [
+        { "refId": "A", "expr": "{service=\"ekos-nginx\"} | json | status >= 400", "queryType": "range" }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": true,
+        "sortOrder": "Descending",
+        "enableLogDetails": true,
+        "dedupStrategy": "none"
+      }
+    }
+  ]
+}

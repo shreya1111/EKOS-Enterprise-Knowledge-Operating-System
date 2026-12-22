@@ -1,0 +1,199 @@
+{
+  "uid": "ekos-queues",
+  "title": "EKOS / 4. Workflow Engine & Queues",
+  "description": "Phase 5 background processing. The key diagnostic pairing is depth vs oldest-job-age: depth alone cannot distinguish a spike that is draining fast from a queue whose consumers are dead.",
+  "tags": ["ekos", "queues", "bullmq", "workflow"],
+  "timezone": "browser",
+  "editable": false,
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": { "from": "now-6h", "to": "now" },
+  "templating": {
+    "list": [
+      {
+        "name": "queue",
+        "label": "Queue",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+        "query": "label_values(ekos_queue_jobs, queue)",
+        "refresh": 2,
+        "includeAll": true,
+        "multi": true,
+        "current": { "text": "All", "value": "$__all" }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Waiting",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 5, "w": 4, "x": 0, "y": 0 },
+      "targets": [{ "refId": "A", "expr": "ekos:queue_depth{queue=~\"$queue\"}", "legendFormat": "{{queue}}" }],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 500 }, { "color": "red", "value": 2000 }] }
+        },
+        "overrides": []
+      },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": true }, "colorMode": "background", "graphMode": "area", "orientation": "vertical" }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Active",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 5, "w": 4, "x": 4, "y": 0 },
+      "targets": [{ "refId": "A", "expr": "ekos:queue_active{queue=~\"$queue\"}", "legendFormat": "{{queue}}" }],
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0, "color": { "mode": "fixed", "fixedColor": "blue" } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": true }, "colorMode": "value", "graphMode": "area", "orientation": "vertical" }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Oldest Waiting Job",
+      "description": "The queue-latency SLI. High depth with a low age is a healthy burst; high age is a real problem.",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 5, "w": 5, "x": 8, "y": 0 },
+      "targets": [{ "refId": "A", "expr": "ekos:queue_oldest_job_age{queue=~\"$queue\"}", "legendFormat": "{{queue}}" }],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 0,
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 300 }, { "color": "red", "value": 900 }] }
+        },
+        "overrides": []
+      },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": true }, "colorMode": "background", "graphMode": "area", "orientation": "vertical" }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Registered Workers",
+      "description": "Zero here with a non-empty queue is the definition of a stalled pipeline.",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 5, "w": 5, "x": 13, "y": 0 },
+      "targets": [{ "refId": "A", "expr": "ekos:queue_workers{queue=~\"$queue\"}", "legendFormat": "{{queue}}" }],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "red", "value": null }, { "color": "green", "value": 1 }] }
+        },
+        "overrides": []
+      },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": true }, "colorMode": "background", "graphMode": "none", "orientation": "vertical" }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Failed (retained for DLQ)",
+      "description": "Phase 5 keeps failed jobs rather than discarding them, so this is a cumulative backlog to triage, not a rate.",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 5, "w": 6, "x": 18, "y": 0 },
+      "targets": [{ "refId": "A", "expr": "max by (queue) (ekos_queue_jobs{state=\"failed\", queue=~\"$queue\"})", "legendFormat": "{{queue}}" }],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 10 }, { "color": "red", "value": 100 }] }
+        },
+        "overrides": []
+      },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": true }, "colorMode": "background", "graphMode": "none", "orientation": "vertical" }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Queue Depth Over Time",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 5 },
+      "targets": [
+        { "refId": "A", "expr": "max by (queue, state) (ekos_queue_jobs{state=~\"waiting|active|delayed\", queue=~\"$queue\"})", "legendFormat": "{{queue}} / {{state}}" }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short", "custom": { "drawStyle": "line", "fillOpacity": 20, "lineWidth": 1, "stacking": { "mode": "none" } } },
+        "overrides": []
+      },
+      "options": { "legend": { "displayMode": "table", "placement": "right", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi", "sort": "desc" } }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Oldest Waiting Job Age",
+      "description": "The 15-minute line is the QueueStalled alert threshold.",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 5 },
+      "targets": [{ "refId": "A", "expr": "ekos:queue_oldest_job_age{queue=~\"$queue\"}", "legendFormat": "{{queue}}" }],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 2, "thresholdsStyle": { "mode": "line" } },
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "red", "value": 900 }] }
+        },
+        "overrides": []
+      },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 20,
+      "type": "timeseries",
+      "title": "Job Completion vs Failure Rate",
+      "description": "Completion rate below arrival rate is the arithmetic definition of a growing backlog; this panel shows the two together.",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 13 },
+      "targets": [
+        { "refId": "A", "expr": "sum by (queue) (rate(ekos_queue_jobs{state=\"completed\", queue=~\"$queue\"}[10m]))", "legendFormat": "{{queue}} completed/s" },
+        { "refId": "B", "expr": "ekos:queue_failure_rate:15m", "legendFormat": "{{queue}} failed/s" }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short", "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1 } },
+        "overrides": [
+          { "matcher": { "id": "byRegexp", "options": ".*failed.*" }, "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "red" } }] }
+        ]
+      },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi", "sort": "desc" } }
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "Scheduler Leadership",
+      "description": "One line per worker replica. Exactly one should be at 1 at any moment; the step pattern during a deploy shows the handover.",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 13 },
+      "targets": [
+        { "refId": "A", "expr": "ekos_scheduler_leader", "legendFormat": "{{instance}}" },
+        { "refId": "B", "expr": "sum(ekos_scheduler_leader)", "legendFormat": "TOTAL (must be 1)" }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short", "min": 0, "custom": { "drawStyle": "line", "lineInterpolation": "stepAfter", "fillOpacity": 10, "lineWidth": 2 } },
+        "overrides": [
+          { "matcher": { "id": "byName", "options": "TOTAL (must be 1)" }, "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "purple" } }, { "id": "custom.lineWidth", "value": 3 }] }
+        ]
+      },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["last"] }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 30,
+      "type": "logs",
+      "title": "Worker Logs",
+      "datasource": { "type": "loki", "uid": "LOKI" },
+      "gridPos": { "h": 10, "w": 24, "x": 0, "y": 21 },
+      "targets": [
+        { "refId": "A", "expr": "{service=\"ekos-api-worker\"} | level != \"debug\"", "queryType": "range" }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending",
+        "enableLogDetails": true,
+        "dedupStrategy": "none"
+      }
+    }
+  ]
+}

@@ -1,0 +1,81 @@
+# =============================================================================
+# EKOS backup schedule (Phase 6)
+#
+# Install for the deploy user (must be able to talk to the Docker socket):
+#   crontab infrastructure/backup/crontab
+#   crontab -l          # verify
+#
+# Times are in the HOST timezone; the backup scripts themselves timestamp in UTC.
+# Set CRON_TZ below if the host is not on UTC and you want the schedule to follow
+# UTC as well.
+#
+# The tier (daily / weekly / monthly) is chosen by the script from the date, not
+# by having three separate cron entries. One nightly run produces the right tier
+# automatically - three entries would dump the database three times on the first
+# of a month that happens to be a Sunday.
+# =============================================================================
+
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+CRON_TZ=UTC
+
+# Adjust to the checkout location on the host.
+EKOS_HOME=/opt/ekos
+MAILTO=ops@example.com
+
+# -----------------------------------------------------------------------------
+# Nightly full backup, 02:15 UTC
+#
+# --quiesce briefly stops the ai/ai-worker containers so the ChromaDB SQLite file
+# and its HNSW segments are captured consistently. 02:15 is chosen to sit after
+# most batch ingestion and before the working day in any timezone.
+#
+# Output is appended to a log AND emailed on failure (cron mails only when the
+# command writes to stderr or exits non-zero).
+# -----------------------------------------------------------------------------
+15 2 * * * cd $EKOS_HOME && ./infrastructure/backup/backup-all.sh --quiesce >> /var/log/ekos-backup.log 2>&1
+
+# -----------------------------------------------------------------------------
+# Mid-day Postgres-only backup, 14:15 UTC
+#
+# Cuts worst-case data loss from ~24h to ~12h for the authoritative store, at a
+# fraction of the cost of a full run: no downtime, no vector archive.
+# -----------------------------------------------------------------------------
+15 14 * * * cd $EKOS_HOME && ./infrastructure/backup/backup-postgres.sh >> /var/log/ekos-backup.log 2>&1
+
+# -----------------------------------------------------------------------------
+# Weekly restore drill, Sundays 04:00 UTC
+#
+# Restores the latest dump into a THROWAWAY database (ekos_restore_drill), so it
+# proves the backups are actually restorable without touching production.
+#
+# This is the single most valuable line in this file. An untested backup is a
+# hypothesis; the failure mode it guards against - discovering during an outage
+# that the dumps have been silently unusable for weeks - is the one that actually
+# ends companies.
+# -----------------------------------------------------------------------------
+0 4 * * 0 cd $EKOS_HOME && ./infrastructure/backup/restore-postgres.sh --latest --target ekos_restore_drill --force >> /var/log/ekos-restore-drill.log 2>&1
+
+# Drop the drill database afterwards so it does not accumulate disk or confuse
+# anyone inspecting the server.
+30 4 * * 0 cd $EKOS_HOME && docker compose -f docker-compose.prod.yml --env-file .env.production exec -T postgres psql -U ekos -d postgres -c 'DROP DATABASE IF EXISTS ekos_restore_drill' >> /var/log/ekos-restore-drill.log 2>&1
+
+# -----------------------------------------------------------------------------
+# Log rotation for the backup logs themselves (03:30 on the 1st)
+# -----------------------------------------------------------------------------
+30 3 1 * * find /var/log -maxdepth 1 -name 'ekos-*.log' -size +50M -exec truncate -s 0 {} \;
+
+# -----------------------------------------------------------------------------
+# Docker housekeeping, Mondays 03:00 UTC
+#
+# Dangling images accumulate with every deploy and are a common cause of a full
+# disk. Scoped to images/build cache only - `docker system prune --volumes` would
+# delete the database volumes.
+# -----------------------------------------------------------------------------
+0 3 * * 1 docker image prune -af --filter 'until=168h' >> /var/log/ekos-maintenance.log 2>&1
+15 3 * * 1 docker builder prune -af --filter 'until=168h' >> /var/log/ekos-maintenance.log 2>&1
+
+# -----------------------------------------------------------------------------
+# Certificate renewal is handled by the certbot container (see the `tls` profile
+# in docker-compose.prod.yml), which checks twice a day. No cron entry needed.
+# -----------------------------------------------------------------------------

@@ -1,0 +1,32 @@
+FROM python:3.11-slim AS base
+
+WORKDIR /app/apps/ai
+
+# System dependencies required by PyMuPDF, python-magic, Pillow, and
+# sentence-transformers (torch) at runtime.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    libmagic1 \
+    libgl1 \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Python dependencies first for better layer caching
+COPY apps/ai/requirements.txt ./requirements.txt
+RUN pip install --no-cache-dir --upgrade pip \
+    && pip install --no-cache-dir -r requirements.txt
+
+# Copy application source
+COPY apps/ai/ .
+
+# Storage directories used by ChromaDB (embedded/persistent mode), the BM25
+# disk cache, and local document storage. Mounted as a volume in
+# docker-compose so index/data survive container restarts.
+RUN mkdir -p storage/documents storage/chromadb storage/bm25_cache storage/embedding_cache
+
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
+    CMD curl -f http://localhost:8000/health || exit 1
+
+CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000"]

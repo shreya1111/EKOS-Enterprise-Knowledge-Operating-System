@@ -1,0 +1,240 @@
+# =============================================================================
+# EKOS OpenTelemetry Collector configuration (Phase 6)
+#
+# Why a collector instead of exporting straight from each service:
+#   - one place to change sampling, redaction and backends; the applications only
+#     ever know about one endpoint
+#   - the app's exporter talks to a local, always-fast hop, so a slow tracing
+#     backend cannot add latency to request handling
+#   - PII redaction happens here, outside the services, so it cannot be
+#     accidentally bypassed by a new call site
+#
+# The collector natively expands ${env:VAR}.
+# =============================================================================
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+        # Only the compose network reaches this; the edge never proxies it.
+        cors:
+          allowed_origins:
+            - http://localhost:3000
+      grpc:
+        endpoint: 0.0.0.0:4317
+        max_recv_msg_size_mib: 16
+
+  # The collector's own health/throughput metrics, re-scraped by Prometheus.
+  prometheus/internal:
+    config:
+      scrape_configs:
+        - job_name: otel-collector-internal
+          scrape_interval: 30s
+          static_configs:
+            - targets: ['0.0.0.0:8888']
+
+processors:
+  # -----------------------------------------------------------------------------
+  # memory_limiter MUST be the first processor in every pipeline. It sheds load by
+  # refusing new data when the collector approaches its limit; placed later, the
+  # earlier processors would already have allocated the memory it is trying to
+  # protect.
+  # -----------------------------------------------------------------------------
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 80
+    spike_limit_percentage: 20
+
+  # Batching is required for throughput: one export per span would be dominated
+  # by per-request overhead.
+  batch:
+    timeout: 5s
+    send_batch_size: 512
+    send_batch_max_size: 1024
+
+  # Tail sampling: keep everything interesting, sample the boring majority.
+  #
+  # Head-based probabilistic sampling would drop most errors, because errors are
+  # rare. Deciding after the trace is complete means every error and every slow
+  # request is retained while healthy traffic is sampled down.
+  tail_sampling:
+    decision_wait: 10s
+    num_traces: 50000
+    expected_new_traces_per_sec: 200
+    policies:
+      - name: always-keep-errors
+        type: status_code
+        status_code:
+          status_codes: [ERROR]
+
+      - name: always-keep-slow-requests
+        type: latency
+        latency:
+          threshold_ms: 2000
+
+      # Agent and graph endpoints are the platform's most complex paths and the
+      # hardest to debug from logs alone; keep all of them.
+      - name: always-keep-agent-traces
+        type: string_attribute
+        string_attribute:
+          key: http.route
+          values: ['/api/v1/agents.*', '/api/v1/graph.*', '/api/v1/chat.*']
+          enabled_regex_matching: true
+
+      - name: always-keep-workflow-traces
+        type: string_attribute
+        string_attribute:
+          key: http.route
+          values: ['/api/workflows.*', '/api/executions.*']
+          enabled_regex_matching: true
+
+      - name: sample-the-rest
+        type: probabilistic
+        probabilistic:
+          sampling_percentage: ${env:OTEL_SAMPLING_PERCENTAGE}
+
+  resourcedetection:
+    detectors: [env, system, docker]
+    system:
+      hostname_sources: [os]
+    timeout: 5s
+    override: false
+
+  resource:
+    attributes:
+      - key: deployment.environment.name
+        value: ${env:ENVIRONMENT}
+        action: upsert
+      - key: service.namespace
+        value: ekos
+        action: upsert
+
+  # ---------------------------------------------------------------------------
+  # Redaction. Traces are the easiest place to leak sensitive data by accident:
+  # auto-instrumentation captures headers, and DB instrumentation captures
+  # statements. These attributes are deleted or hashed before anything is stored.
+  # ---------------------------------------------------------------------------
+  attributes/redact:
+    actions:
+      - key: http.request.header.authorization
+        action: delete
+      - key: http.request.header.cookie
+        action: delete
+      - key: http.response.header.set_cookie
+        action: delete
+      - key: http.request.header.x_api_key
+        action: delete
+      - key: db.statement.parameters
+        action: delete
+      # Query text is kept for performance analysis but the URL query string is
+      # not: it can carry search terms and tokens.
+      - key: url.query
+        action: delete
+      # Hash rather than drop, so per-user traces can still be correlated without
+      # storing the identifier itself.
+      - key: enduser.id
+        action: hash
+      - key: user.email
+        action: delete
+
+  # LLM prompts and completions must never be persisted in traces: they contain
+  # customer document content.
+  attributes/llm:
+    actions:
+      - key: gen_ai.prompt
+        action: delete
+      - key: gen_ai.completion
+        action: delete
+      - key: llm.prompts
+        action: delete
+
+  # Convert span durations into RED metrics. Gives per-route latency/error rate
+  # for services with no Prometheus instrumentation of their own, at no extra
+  # cost to the application.
+  spanmetrics:
+    histogram:
+      explicit:
+        buckets: [5ms, 25ms, 50ms, 100ms, 250ms, 500ms, 1s, 2.5s, 5s, 10s, 30s, 60s]
+    dimensions:
+      - name: http.method
+      - name: http.route
+      - name: http.response.status_code
+      - name: ekos.process.role
+    metrics_flush_interval: 30s
+
+exporters:
+  # Prometheus scrapes this endpoint (see the otel-collector job in prometheus.yml).
+  prometheus:
+    endpoint: 0.0.0.0:8889
+    resource_to_telemetry_conversion:
+      enabled: true
+    enable_open_metrics: true
+
+  # Traces are exported as Loki-queryable events too, so a trace id found in a
+  # log line can be pivoted on without a separate tracing backend. Swap this for
+  # otlp/tempo or otlp/jaeger when one is available.
+  otlphttp/loki:
+    endpoint: http://loki:3100/otlp
+    tls:
+      insecure: true
+    retry_on_failure:
+      enabled: true
+      initial_interval: 1s
+      max_interval: 30s
+      max_elapsed_time: 300s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      queue_size: 1000
+
+  # Local debugging aid. `basic` verbosity prints counts only, so leaving it
+  # enabled costs nothing; set OTEL_DEBUG_VERBOSITY=detailed to see spans.
+  debug:
+    verbosity: ${env:OTEL_DEBUG_VERBOSITY}
+    sampling_initial: 5
+    sampling_thereafter: 200
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+  # Lets the collector shed load by refusing OTLP pushes under memory pressure
+  # instead of being OOM-killed.
+  memory_ballast:
+    size_in_percentage: 20
+  pprof:
+    endpoint: 0.0.0.0:1777
+
+service:
+  extensions: [health_check, pprof, memory_ballast]
+
+  telemetry:
+    logs:
+      level: ${env:OTEL_COLLECTOR_LOG_LEVEL}
+    metrics:
+      level: detailed
+      address: 0.0.0.0:8888
+
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors:
+        - memory_limiter
+        - resourcedetection
+        - resource
+        - attributes/redact
+        - attributes/llm
+        - tail_sampling
+        - spanmetrics
+        - batch
+      exporters: [otlphttp/loki, debug]
+
+    metrics:
+      receivers: [otlp, prometheus/internal]
+      processors: [memory_limiter, resourcedetection, resource, batch]
+      exporters: [prometheus]
+
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, resource, attributes/redact, batch]
+      exporters: [otlphttp/loki, debug]

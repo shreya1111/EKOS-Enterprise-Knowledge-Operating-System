@@ -113,7 +113,13 @@ export const organizationService = {
     }
 
     // Get role
-    const role = await roleRepository.findBySlug(roleSlug, organizationId);
+    const actor = await roleRepository.getUserRole(inviterId, organizationId);
+    if (!actor || roleSlug === 'owner' || (roleSlug === 'admin' && actor.slug !== 'owner') ||
+        (actor.slug === 'manager' && !['employee', 'viewer'].includes(roleSlug))) {
+      throw new ForbiddenError('Cannot grant this role');
+    }
+    const role = await roleRepository.findBySlug(roleSlug, organizationId)
+      ?? await roleRepository.findBySlug(roleSlug);
     if (!role) {
       throw new NotFoundError('Role not found');
     }
@@ -137,6 +143,8 @@ export const organizationService = {
       throw new ForbiddenError('You cannot remove yourself from the organization');
     }
 
+    const target = await roleRepository.getUserRole(userId, organizationId);
+    if (target?.slug === 'owner') throw new ForbiddenError('Cannot remove an owner');
     // Remove user
     await organizationRepository.removeUserFromOrganization(userId, organizationId);
   },

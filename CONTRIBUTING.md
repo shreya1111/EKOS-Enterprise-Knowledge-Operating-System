@@ -250,7 +250,7 @@ describe('UserService', () => {
   it('should create a user successfully', async () => {
     const userData = {
       email: 'test@example.com',
-      password: 'Password123',
+      password: '<set-locally>',
       firstName: 'Test',
       lastName: 'User',
     };
@@ -275,7 +275,7 @@ describe('POST /api/auth/register', () => {
       .post('/api/auth/register')
       .send({
         email: 'newuser@example.com',
-        password: 'Password123',
+        password: '<set-locally>',
         firstName: 'New',
         lastName: 'User',
       });

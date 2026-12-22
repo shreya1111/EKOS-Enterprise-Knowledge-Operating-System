@@ -1,0 +1,87 @@
+# =============================================================================
+# EKOS Grafana datasource provisioning (Phase 6)
+#
+# Provisioned as code rather than clicked in the UI so a rebuilt Grafana comes
+# back identically, and so the dashboards can reference fixed datasource UIDs.
+# Grafana expands $VAR from its own environment.
+# =============================================================================
+
+apiVersion: 1
+
+# Remove datasources that were provisioned by an earlier version of this file but
+# are no longer declared, instead of leaving orphans behind.
+deleteDatasources:
+  - name: Jaeger
+    orgId: 1
+
+datasources:
+  # ---------------------------------------------------------------------------
+  - name: Prometheus
+    # Fixed UID: every dashboard JSON references "PROMETHEUS" rather than a
+    # generated id, so dashboards stay portable across environments.
+    uid: PROMETHEUS
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      httpMethod: POST
+      # Must match Prometheus's scrape_interval, otherwise Grafana picks a step
+      # smaller than the data resolution and graphs show gaps.
+      timeInterval: 15s
+      queryTimeout: 60s
+      manageAlerts: false
+      prometheusType: Prometheus
+      cacheLevel: Low
+      # Links a metric's exemplar to the corresponding trace in Loki.
+      exemplarTraceIdDestinations:
+        - name: trace_id
+          datasourceUid: LOKI
+
+  # ---------------------------------------------------------------------------
+  - name: Loki
+    uid: LOKI
+    type: loki
+    access: proxy
+    url: http://loki:3100
+    editable: false
+    jsonData:
+      maxLines: 5000
+      timeout: 60
+      # Derived field: turns any trace_id found in a log line into a clickable
+      # link. This is what makes log-to-trace correlation work without the
+      # application having to emit anything extra.
+      derivedFields:
+        - name: TraceID
+          matcherRegex: '"?trace_?id"?[:=]\s*"?([a-f0-9]{32})"?'
+          url: '$${__value.raw}'
+          datasourceUid: LOKI
+        - name: RequestID
+          matcherRegex: '"?request_?id"?[:=]\s*"?([a-zA-Z0-9-]+)"?'
+          # Pivot from one request id to every log line that mentions it, across
+          # every service - the fastest way to reconstruct a single user's request
+          # path through nginx, the Node API and the Python service.
+          url: '/explore?left={"datasource":"LOKI","queries":[{"expr":"{project=\"ekos\"} |= \"$${__value.raw}\""}]}'
+
+  # ---------------------------------------------------------------------------
+  # Postgres, read-only, for operational queries against Phase 5 audit and
+  # execution tables that have no equivalent Prometheus metric.
+  # ---------------------------------------------------------------------------
+  - name: PostgreSQL
+    uid: POSTGRES
+    type: postgres
+    access: proxy
+    url: ${POSTGRES_HOST}:${POSTGRES_PORT}
+    user: ${GRAFANA_DB_USER}
+    database: ${POSTGRES_DB}
+    editable: false
+    secureJsonData:
+      password: ${GRAFANA_DB_PASSWORD}
+    jsonData:
+      sslmode: ${POSTGRES_SSLMODE}
+      postgresVersion: 1600
+      timescaledb: false
+      maxOpenConns: 5
+      maxIdleConns: 2
+      connMaxLifetime: 14400

@@ -1,0 +1,39 @@
+# =============================================================================
+# TLS configuration (Mozilla "intermediate" profile)
+#
+# Certificate paths assume the certbot layout mounted at /etc/letsencrypt.
+# For a cloud load balancer terminating TLS instead, drop this include and
+# keep only the HSTS header in security-headers.conf.
+# =============================================================================
+
+ssl_certificate     /etc/nginx/ssl/live/ekos/fullchain.pem;
+ssl_certificate_key /etc/nginx/ssl/live/ekos/privkey.pem;
+
+# TLS 1.2 is retained for older enterprise clients; 1.0/1.1 are disabled.
+ssl_protocols TLSv1.2 TLSv1.3;
+
+# TLS 1.3 suites are fixed by the RFC and negotiated automatically; this list
+# governs TLS 1.2. Forward secrecy only (ECDHE), AEAD only (GCM/CHACHA20).
+ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384;
+
+# With an intermediate cipher list the client's preference is honoured, which
+# lets fast mobile clients pick CHACHA20 over AES.
+ssl_prefer_server_ciphers off;
+
+ssl_ecdh_curve X25519:prime256v1:secp384r1;
+
+# Session reuse cuts full handshakes. Tickets are disabled because a static
+# ticket key across restarts weakens forward secrecy.
+ssl_session_cache   shared:SSL:50m;
+ssl_session_timeout 1d;
+ssl_session_tickets off;
+
+# OCSP stapling: the server fetches the revocation proof so clients do not have
+# to contact the CA, removing a round trip and a privacy leak.
+ssl_stapling        on;
+ssl_stapling_verify on;
+ssl_trusted_certificate /etc/nginx/ssl/live/ekos/chain.pem;
+
+# Custom DH parameters for the DHE suites above. Generate with:
+#   openssl dhparam -out infrastructure/nginx/ssl/dhparam.pem 2048
+ssl_dhparam /etc/nginx/ssl/dhparam.pem;

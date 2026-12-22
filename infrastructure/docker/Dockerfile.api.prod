@@ -1,0 +1,144 @@
+# =============================================================================
+# EKOS Node API — production image (multi-stage)
+#
+# Differs from docker/Dockerfile.api (development) in that it:
+#   - builds in a separate stage and ships only dist/ + production deps
+#   - runs as a non-root user
+#   - uses `npm ci` for reproducible installs
+#   - runs prisma migrate deploy (never `migrate dev`) via the entrypoint
+#   - includes tini as PID 1 so SIGTERM reaches Node for graceful shutdown
+# =============================================================================
+
+# ---------- Stage 1: dependencies ----------
+FROM node:24-alpine AS deps
+
+WORKDIR /app
+
+# Workspace manifests only, so this layer caches until dependencies change.
+COPY package.json package-lock.json ./
+COPY apps/api/package.json ./apps/api/
+COPY apps/web/package.json ./apps/web/
+COPY packages/config/package.json ./packages/config/
+COPY packages/shared/package.json ./packages/shared/
+COPY packages/types/package.json ./packages/types/
+COPY packages/ui/package.json ./packages/ui/
+
+# `npm ci` requires the lockfile to be in sync with the manifests; it fails
+# loudly on drift rather than silently resolving new versions (which is what
+# we want for reproducible production builds).
+RUN npm ci --ignore-scripts
+
+# ---------- Stage 2: build ----------
+FROM node:24-alpine AS build
+
+WORKDIR /app
+
+# openssl must be present HERE, not just in the runtime stage.
+#
+# `prisma generate` picks its query-engine binary target by probing the local
+# platform. Without openssl installed it resolves "linux-musl"; the runtime stage
+# (which does install openssl) then reports "linux-musl-openssl-3.0.x" and Prisma
+# refuses to start with PrismaClientInitializationError. Matching the two stages
+# keeps schema.prisma free of a deployment-specific `binaryTargets` entry.
+RUN apk add --no-cache openssl
+
+COPY --from=deps /app/ ./
+COPY . .
+
+# Prisma Client must be generated before tsc, since the API imports its types.
+WORKDIR /app/apps/api
+RUN npx prisma generate
+
+WORKDIR /app
+RUN npm run build --workspace=@ekos/api && npx tsc apps/api/prisma/seed.ts --outDir apps/api/dist/bootstrap --target es2020 --module commonjs --esModuleInterop --skipLibCheck
+
+# ---------- Stage 3: production dependencies only ----------
+FROM node:24-alpine AS prod-deps
+
+WORKDIR /app
+
+# Build toolchain for native modules. `bcrypt` is a C++ addon and there is no
+# prebuilt musl/alpine binary for it, so it has to be compiled here. The
+# toolchain stays in this stage; the runtime image only receives the resulting
+# node_modules.
+RUN apk add --no-cache python3 make g++ libc-dev
+
+# The FULL workspace manifest set, identical to the deps stage.
+#
+# Installing with a subset changes npm's hoisting decisions, so the resulting
+# tree differs from the one the build stage compiled against. That is not a
+# theoretical concern: with only apps/api present, npm resolves a different
+# axios layout and the package ends up missing from the runtime image entirely.
+COPY package.json package-lock.json ./
+COPY apps/api/package.json ./apps/api/
+COPY apps/web/package.json ./apps/web/
+COPY packages/config/package.json ./packages/config/
+COPY packages/shared/package.json ./packages/shared/
+COPY packages/types/package.json ./packages/types/
+COPY packages/ui/package.json ./packages/ui/
+
+# NOTE: `--ignore-scripts` is deliberately NOT used here, unlike the deps/build
+# stages above. Install scripts are what compile bcrypt's binding; skipping them
+# produces a node_modules tree that installs cleanly, builds cleanly, and then
+# crashes at startup with MODULE_NOT_FOUND on bcrypt_lib.node.
+#
+# The build stages can safely skip scripts because tsc only needs type
+# declarations, not compiled native binaries.
+RUN npm ci --omit=dev && mkdir -p apps/api/node_modules
+
+# ---------- Stage 4: runtime ----------
+FROM node:24-alpine AS runtime
+
+# tini reaps zombies and forwards signals so the app's SIGTERM handler
+# (graceful shutdown in apps/api/src/index.ts) actually runs on `docker stop`.
+# openssl is required by Prisma's query engine on alpine.
+RUN apk add --no-cache tini curl openssl \
+    && addgroup -g 1001 -S nodejs \
+    && adduser -S -u 1001 -G nodejs ekos
+
+WORKDIR /app
+
+COPY --from=prod-deps --chown=ekos:nodejs /app/node_modules ./node_modules
+
+# npm workspaces do NOT hoist everything to the root. When two workspaces request
+# incompatible ranges of the same package, the loser is installed under the
+# workspace's own node_modules - this lockfile pins axios@1.7.9 at
+# apps/api/node_modules/axios while the root holds a different major-compatible
+# version. Copying only the root tree therefore produces an image that starts and
+# then dies with MODULE_NOT_FOUND on the first request that touches the
+# notification channels.
+COPY --from=prod-deps --chown=ekos:nodejs /app/apps/api/node_modules ./apps/api/node_modules
+
+COPY --from=build --chown=ekos:nodejs /app/apps/api/dist ./apps/api/dist
+COPY --from=build --chown=ekos:nodejs /app/apps/api/package.json ./apps/api/
+COPY --from=build --chown=ekos:nodejs /app/apps/api/prisma ./apps/api/prisma
+# The generated Prisma Client lives in the hoisted root node_modules.
+COPY --from=build --chown=ekos:nodejs /app/node_modules/prisma ./node_modules/prisma
+RUN ln -sf ../prisma/build/index.js node_modules/.bin/prisma
+COPY --from=build --chown=ekos:nodejs /app/node_modules/.prisma ./node_modules/.prisma
+COPY --from=build --chown=ekos:nodejs /app/node_modules/@prisma ./node_modules/@prisma
+COPY --chown=ekos:nodejs infrastructure/docker/entrypoints/api-entrypoint.sh /usr/local/bin/api-entrypoint.sh
+
+# Writable paths for the non-root user.
+#
+# `/app/logs` (not /app/apps/api/logs) is deliberate: apps/api/src/utils/logger.ts
+# configures winston with the RELATIVE path `logs/error.log`, and the CMD runs
+# from WORKDIR /app - so winston resolves it to /app/logs and calls mkdir there on
+# import. With only /app/apps/api/logs created, the process dies at startup with
+# EACCES before it logs anything, because /app itself is root-owned.
+RUN chmod +x /usr/local/bin/api-entrypoint.sh \
+    && mkdir -p /app/logs /app/apps/api/storage/reports \
+    && chown -R ekos:nodejs /app/logs /app/apps/api/storage
+
+USER ekos
+
+ENV NODE_ENV=production \
+    PORT=4000
+
+EXPOSE 4000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
+    CMD curl -fsS http://localhost:4000/health || exit 1
+
+ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/api-entrypoint.sh"]
+CMD ["node", "apps/api/dist/index.js"]

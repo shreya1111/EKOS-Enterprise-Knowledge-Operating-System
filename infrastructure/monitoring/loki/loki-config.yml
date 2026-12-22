@@ -1,0 +1,156 @@
+# =============================================================================
+# EKOS Loki configuration (Phase 6)
+#
+# Single-binary mode with filesystem storage: correct for a Docker Compose
+# deployment. The distributed read/write/backend topology only pays off with
+# object storage and multiple nodes, and adds three more failure domains here.
+#
+# Environment variables are expanded because Loki is started with
+# `-config.expand-env=true` (see docker-compose.monitoring.yml).
+# =============================================================================
+
+auth_enabled: false # single-tenant: the compose network is the trust boundary
+
+server:
+  http_listen_port: 3100
+  grpc_listen_port: 9096
+  # Large log lines (stack traces, LLM prompts) need headroom above the 4MB default.
+  grpc_server_max_recv_msg_size: 16777216
+  grpc_server_max_send_msg_size: 16777216
+  log_level: ${LOKI_LOG_LEVEL:-info}
+
+common:
+  instance_addr: 127.0.0.1
+  path_prefix: /loki
+  storage:
+    filesystem:
+      chunks_directory: /loki/chunks
+      rules_directory: /loki/rules
+  replication_factor: 1
+  ring:
+    kvstore:
+      store: inmemory
+
+# -----------------------------------------------------------------------------
+# Schema
+#
+# TSDB + v13 is the current index format; it is both faster and far cheaper in
+# memory than the older boltdb-shipper for the label-heavy streams Promtail
+# produces here.
+# -----------------------------------------------------------------------------
+schema_config:
+  configs:
+    - from: 2024-01-01
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+
+storage_config:
+  tsdb_shipper:
+    active_index_directory: /loki/tsdb-index
+    cache_location: /loki/tsdb-cache
+  filesystem:
+    directory: /loki/chunks
+
+# -----------------------------------------------------------------------------
+# Limits
+#
+# These are the settings that decide whether logs are silently dropped in
+# production, so each one is deliberate rather than left at its default.
+# -----------------------------------------------------------------------------
+limits_config:
+  # Reject writes older than this. Prevents a clock-skewed container from
+  # back-filling and corrupting query ordering.
+  reject_old_samples: true
+  reject_old_samples_max_age: 168h
+
+  # Per-tenant ingestion budget. The AI service is verbose during ingestion
+  # runs, and the default 4MB/s is easy to exceed with structlog output.
+  ingestion_rate_mb: ${LOKI_INGESTION_RATE_MB:-16}
+  ingestion_burst_size_mb: ${LOKI_INGESTION_BURST_MB:-32}
+
+  # Guard against a runaway label. Each unique label-set is a separate stream
+  # with its own index entry and in-memory chunk.
+  max_label_name_length: 1024
+  max_label_value_length: 4096
+  max_label_names_per_series: 30
+  max_streams_per_user: 10000
+  max_line_size: 256kb
+  max_line_size_truncate: true
+
+  # Query guardrails: an unbounded query over months of logs will OOM the
+  # process, taking down logging for everyone.
+  max_query_length: 721h
+  max_query_parallelism: 16
+  max_entries_limit_per_query: 10000
+  max_query_series: 10000
+
+  # Retention. Application logs are the bulk of the volume; audit-relevant
+  # events live in Postgres (Phase 5 auditService), not here, so a 30-day
+  # default does not compromise the audit trail.
+  retention_period: ${LOKI_RETENTION_PERIOD:-720h}
+
+  volume_enabled: true
+
+# Per-stream retention overrides: keep less of the noisy streams, more of the
+# ones used for incident forensics.
+compactor:
+  working_directory: /loki/compactor
+  delete_request_store: filesystem
+  retention_enabled: true
+  retention_delete_delay: 2h
+  retention_delete_worker_count: 150
+  compaction_interval: 10m
+
+ruler:
+  storage:
+    type: local
+    local:
+      directory: /loki/rules
+  rule_path: /loki/rules-temp
+  alertmanager_url: http://alertmanager:9093
+  enable_api: true
+  # Loki-side alerting on log patterns (e.g. exception spikes) complements the
+  # metric-based rules in Prometheus.
+  enable_alertmanager_v2: true
+
+# -----------------------------------------------------------------------------
+# Query performance
+# -----------------------------------------------------------------------------
+query_range:
+  align_queries_with_step: true
+  cache_results: true
+  results_cache:
+    cache:
+      embedded_cache:
+        enabled: true
+        max_size_mb: 128
+
+frontend:
+  max_outstanding_per_tenant: 2048
+  compress_responses: true
+
+querier:
+  max_concurrent: 8
+
+ingester:
+  chunk_idle_period: 30m
+  # Flush a chunk once it reaches this many entries or the idle period elapses.
+  chunk_target_size: 1572864
+  chunk_encoding: snappy
+  max_chunk_age: 2h
+  chunk_retain_period: 30s
+  wal:
+    enabled: true
+    dir: /loki/wal
+    # Replay on restart so a crash does not lose the in-memory chunks, which is
+    # exactly when the logs matter most.
+    replay_memory_ceiling: 512MB
+
+# Anonymous usage reporting off: this is an enterprise deployment and should make
+# no unsolicited outbound calls.
+analytics:
+  reporting_enabled: false

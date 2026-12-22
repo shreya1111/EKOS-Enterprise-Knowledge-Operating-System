@@ -1,17 +1,18 @@
-FROM node:18-alpine AS base
+FROM node:24-alpine AS base
 
 WORKDIR /app
 
 # Install dependencies
 COPY package*.json ./
-COPY apps/api/package*.json ./apps/api/
-COPY packages/shared/package*.json ./packages/shared/
-COPY packages/types/package*.json ./packages/types/
-COPY packages/config/package*.json ./packages/config/
+COPY apps/api/package.json ./apps/api/
+COPY apps/web/package.json ./apps/web/
+COPY packages/ui/package.json ./packages/ui/
+COPY packages/shared/package.json ./packages/shared/
+COPY packages/types/package.json ./packages/types/
+COPY packages/config/package.json ./packages/config/
+RUN apk add --no-cache openssl python3 make g++
+RUN npm ci
 
-RUN npm install
-
-# Copy source
 COPY . .
 
 # Generate Prisma Client
@@ -21,7 +22,7 @@ RUN npx prisma generate
 WORKDIR /app
 
 # Build
-RUN npm run build
+RUN npm run build -w @ekos/api
 
 EXPOSE 4000
 

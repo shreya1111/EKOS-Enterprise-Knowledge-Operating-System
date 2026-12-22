@@ -1,0 +1,273 @@
+{
+  "uid": "ekos-api",
+  "title": "EKOS / 2. Node API Performance",
+  "description": "Per-route and per-replica view of the Express API. Use after the overview dashboard has told you the API is the problem, to find WHICH route or replica.",
+  "tags": ["ekos", "api", "node"],
+  "timezone": "browser",
+  "editable": false,
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": { "from": "now-3h", "to": "now" },
+  "templating": {
+    "list": [
+      {
+        "name": "instance",
+        "label": "Replica",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+        "query": "label_values(ekos_http_requests_total, instance)",
+        "refresh": 2,
+        "includeAll": true,
+        "multi": true,
+        "current": { "text": "All", "value": "$__all" }
+      },
+      {
+        "name": "route",
+        "label": "Route",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+        "query": "label_values(ekos_http_requests_total, route)",
+        "refresh": 2,
+        "includeAll": true,
+        "multi": true,
+        "current": { "text": "All", "value": "$__all" }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "type": "row",
+      "title": "Throughput and Errors",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Requests per Second by Route",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 1 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "topk(15, sum by (route) (rate(ekos_http_requests_total{instance=~\"$instance\", route=~\"$route\"}[5m])))",
+          "legendFormat": "{{route}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": { "drawStyle": "line", "fillOpacity": 20, "lineWidth": 1, "showPoints": "never", "stacking": { "mode": "normal", "group": "A" } }
+        },
+        "overrides": []
+      },
+      "options": { "legend": { "displayMode": "table", "placement": "right", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi", "sort": "desc" } }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "5xx Rate by Route",
+      "description": "topk keeps the panel readable: with every route plotted, the one that is actually failing gets lost in the legend.",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 1 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "topk(10, sum by (route, status_code) (rate(ekos_http_requests_total{status_class=\"5xx\", instance=~\"$instance\", route=~\"$route\"}[5m])))",
+          "legendFormat": "{{route}} ({{status_code}})"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": { "drawStyle": "bars", "fillOpacity": 70, "lineWidth": 1, "stacking": { "mode": "normal", "group": "A" } },
+          "color": { "mode": "palette-classic" }
+        },
+        "overrides": []
+      },
+      "options": { "legend": { "displayMode": "table", "placement": "right", "calcs": ["sum"] }, "tooltip": { "mode": "multi", "sort": "desc" } }
+    },
+    {
+      "type": "row",
+      "title": "Latency",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 9 },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 10,
+      "type": "heatmap",
+      "title": "Latency Distribution",
+      "description": "The full histogram, not a percentile. Bimodal bands here reveal a cache-hit vs cache-miss split (or a fast path vs slow path) that percentiles average away entirely.",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 10 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (le) (rate(ekos_http_request_duration_seconds_bucket{instance=~\"$instance\", route=~\"$route\"}[5m]))",
+          "format": "heatmap",
+          "legendFormat": "{{le}}"
+        }
+      ],
+      "options": {
+        "calculate": false,
+        "yAxis": { "unit": "s", "scale": { "type": "log", "log": 2 } },
+        "color": { "mode": "scheme", "scheme": "Turbo", "steps": 64 },
+        "cellGap": 0,
+        "tooltip": { "show": true, "yHistogram": true }
+      },
+      "fieldConfig": { "defaults": { "custom": { "hideFrom": { "tooltip": false, "viz": false, "legend": false } } }, "overrides": [] }
+    },
+    {
+      "id": 11,
+      "type": "table",
+      "title": "Slowest Routes (p95)",
+      "description": "Ranked so the worst offender is always the top row.",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 10 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "topk(20, ekos:api_route_latency_p95:5m)",
+          "format": "table",
+          "instant": true
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": { "Time": true, "job": true, "instance": true, "service": true, "role": true, "version": true, "__name__": true },
+            "renameByName": { "route": "Route", "method": "Method", "Value": "p95 (s)" }
+          }
+        },
+        { "id": "sortBy", "options": { "fields": {}, "sort": [{ "field": "p95 (s)", "desc": true }] } }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "s", "decimals": 3, "custom": { "align": "auto", "cellOptions": { "type": "color-background", "mode": "gradient" } },
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 1 }, { "color": "red", "value": 3 }] } },
+        "overrides": []
+      },
+      "options": { "showHeader": true }
+    },
+    {
+      "type": "row",
+      "title": "Runtime Health",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 19 },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 20,
+      "type": "timeseries",
+      "title": "Event Loop Lag (p99)",
+      "description": "The definitive Node.js saturation signal. Lag means synchronous work is blocking the loop, so EVERY concurrent request on that replica slows down regardless of what it is doing.",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 20 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "nodejs_eventloop_lag_p99_seconds{job=~\"ekos-api|ekos-api-worker\", instance=~\"$instance\"}",
+          "legendFormat": "{{instance}} ({{role}})"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 2, "thresholdsStyle": { "mode": "line" } },
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "red", "value": 0.5 }] }
+        },
+        "overrides": []
+      },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "Heap Usage",
+      "description": "Used heap against the V8 heap limit. A sawtooth is healthy GC; a rising floor is a leak.",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 20 },
+      "targets": [
+        { "refId": "A", "expr": "nodejs_heap_size_used_bytes{instance=~\"$instance\"}", "legendFormat": "{{instance}} used" },
+        { "refId": "B", "expr": "nodejs_heap_size_total_bytes{instance=~\"$instance\"}", "legendFormat": "{{instance}} total" },
+        { "refId": "C", "expr": "process_resident_memory_bytes{job=~\"ekos-api|ekos-api-worker\", instance=~\"$instance\"}", "legendFormat": "{{instance}} rss" }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "bytes", "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1 } },
+        "overrides": []
+      },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["last", "max"] }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 22,
+      "type": "timeseries",
+      "title": "In-Flight Requests and CPU",
+      "description": "Concurrency against CPU. In-flight climbing while CPU is flat means the process is blocked on I/O, not compute - scaling replicas will not help.",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 20 },
+      "targets": [
+        { "refId": "A", "expr": "sum by (instance) (ekos_http_requests_in_flight{instance=~\"$instance\"})", "legendFormat": "{{instance}} in-flight" },
+        { "refId": "B", "expr": "rate(process_cpu_seconds_total{job=~\"ekos-api|ekos-api-worker\", instance=~\"$instance\"}[5m])", "legendFormat": "{{instance}} cpu cores" }
+      ],
+      "fieldConfig": {
+        "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1 } },
+        "overrides": [
+          {
+            "matcher": { "id": "byRegexp", "options": ".*cpu cores" },
+            "properties": [{ "id": "custom.axisPlacement", "value": "right" }, { "id": "unit", "value": "none" }]
+          }
+        ]
+      },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "type": "row",
+      "title": "Downstream and Payloads",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 27 },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 30,
+      "type": "timeseries",
+      "title": "Calls to the Python AI Service",
+      "description": "The Node API consumes Phase 3/4 functionality over HTTP only. This panel attributes AI-caused latency and failure to the Node side of that boundary.",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 28 },
+      "targets": [
+        { "refId": "A", "expr": "sum by (operation, outcome) (rate(ekos_ai_service_requests_total[5m]))", "legendFormat": "{{operation}} / {{outcome}}" },
+        { "refId": "B", "expr": "histogram_quantile(0.95, sum by (le, operation) (rate(ekos_ai_service_request_duration_seconds_bucket[5m])))", "legendFormat": "{{operation}} p95" }
+      ],
+      "fieldConfig": {
+        "defaults": { "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 1 } },
+        "overrides": [
+          {
+            "matcher": { "id": "byRegexp", "options": ".*p95" },
+            "properties": [{ "id": "custom.axisPlacement", "value": "right" }, { "id": "unit", "value": "s" }]
+          }
+        ]
+      },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi", "sort": "desc" } }
+    },
+    {
+      "id": 31,
+      "type": "timeseries",
+      "title": "Request / Response Payload Sizes (p95)",
+      "description": "Large payloads are a common hidden cause of latency and memory pressure; JSON serialisation is synchronous and blocks the event loop.",
+      "datasource": { "type": "prometheus", "uid": "PROMETHEUS" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 28 },
+      "targets": [
+        { "refId": "A", "expr": "histogram_quantile(0.95, sum by (le) (rate(ekos_http_request_size_bytes_bucket{route=~\"$route\"}[5m])))", "legendFormat": "request p95" },
+        { "refId": "B", "expr": "histogram_quantile(0.95, sum by (le) (rate(ekos_http_response_size_bytes_bucket{route=~\"$route\"}[5m])))", "legendFormat": "response p95" }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "bytes", "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 2 } },
+        "overrides": []
+      },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } }
+    }
+  ]
+}

@@ -1,0 +1,235 @@
+# =============================================================================
+# EKOS Prometheus configuration (Phase 6)
+#
+# Scrape targets use compose service DNS names. Docker's embedded resolver
+# returns every healthy task for a service name, so `dns_sd_configs` picks up
+# replicas automatically after `docker compose up --scale api=3` - a static
+# `api:4000` target would only ever be scraped as a single load-balanced
+# endpoint, which averages away the per-replica detail that makes a bad replica
+# identifiable.
+# =============================================================================
+
+global:
+  # 15s balances alert responsiveness against storage growth. Rules that need
+  # tighter resolution set their own interval below.
+  scrape_interval: 15s
+  scrape_timeout: 10s
+  evaluation_interval: 15s
+  # Prometheus does not expand environment variables in its config file, so these
+  # are literals. `infrastructure/scripts/render-monitoring-config.sh` rewrites
+  # them from .env.production at deploy time; edit them here for a one-off change.
+  external_labels:
+    cluster: ekos
+    environment: production
+
+rule_files:
+  - /etc/prometheus/rules/alert.rules.yml
+  - /etc/prometheus/rules/recording.rules.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets:
+            - alertmanager:9093
+      timeout: 10s
+
+scrape_configs:
+  # ---------------------------------------------------------------------------
+  # Prometheus itself. Self-monitoring catches the failure mode where the
+  # monitoring system is the thing that is broken.
+  # ---------------------------------------------------------------------------
+  - job_name: prometheus
+    static_configs:
+      - targets: ['localhost:9090']
+        labels:
+          service: prometheus
+
+  # ---------------------------------------------------------------------------
+  # Node API (Express) - every replica, discovered via Docker DNS.
+  # ---------------------------------------------------------------------------
+  - job_name: ekos-api
+    metrics_path: /metrics
+    dns_sd_configs:
+      - names: ['api']
+        type: A
+        port: 4000
+        refresh_interval: 30s
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+      - target_label: service
+        replacement: ekos-api
+      - target_label: tier
+        replacement: application
+
+  # ---------------------------------------------------------------------------
+  # Node background workers. A separate job because their SLOs differ entirely:
+  # queue lag matters, HTTP latency does not.
+  # ---------------------------------------------------------------------------
+  - job_name: ekos-api-worker
+    metrics_path: /metrics
+    dns_sd_configs:
+      - names: ['api-worker']
+        type: A
+        port: 4001
+        refresh_interval: 30s
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+      - target_label: service
+        replacement: ekos-api-worker
+      - target_label: tier
+        replacement: worker
+
+  # ---------------------------------------------------------------------------
+  # Python AI service (FastAPI): RAG, search, graph, agents.
+  # ---------------------------------------------------------------------------
+  - job_name: ekos-ai
+    metrics_path: /metrics
+    # AI endpoints are slow; a 10s scrape timeout against a saturated worker
+    # produces false "target down" alerts. The interval has to be raised with it,
+    # because Prometheus rejects a timeout longer than its own interval.
+    scrape_interval: 30s
+    scrape_timeout: 20s
+    dns_sd_configs:
+      - names: ['ai']
+        type: A
+        port: 8000
+        refresh_interval: 30s
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+      - target_label: service
+        replacement: ekos-ai
+      - target_label: tier
+        replacement: application
+
+  # ---------------------------------------------------------------------------
+  # Infrastructure exporters
+  # ---------------------------------------------------------------------------
+  - job_name: node-exporter
+    static_configs:
+      - targets: ['node-exporter:9100']
+        labels:
+          service: host
+          tier: infrastructure
+
+  # Per-container CPU/memory/network/disk. This is what makes "which service ate
+  # the memory?" answerable, which node-exporter alone cannot do.
+  - job_name: cadvisor
+    static_configs:
+      - targets: ['cadvisor:8080']
+        labels:
+          service: containers
+          tier: infrastructure
+    # cAdvisor emits a very wide metric set; drop the highest-cardinality
+    # families that no dashboard or rule here consumes.
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: 'container_(tasks_state|memory_failures_total|blkio_device_usage_total)'
+        action: drop
+
+  - job_name: postgres-exporter
+    static_configs:
+      - targets: ['postgres-exporter:9187']
+        labels:
+          service: postgres
+          tier: datastore
+
+  - job_name: redis-exporter
+    static_configs:
+      - targets: ['redis-exporter:9121']
+        labels:
+          service: redis
+          tier: datastore
+
+  # Neo4j publishes Prometheus metrics natively once
+  # `server.metrics.prometheus.enabled=true` is set (see docker-compose.prod.yml).
+  - job_name: neo4j
+    static_configs:
+      - targets: ['neo4j:2004']
+        labels:
+          service: neo4j
+          tier: datastore
+
+  - job_name: nginx-exporter
+    static_configs:
+      - targets: ['nginx-exporter:9113']
+        labels:
+          service: nginx
+          tier: edge
+
+  # ---------------------------------------------------------------------------
+  # Blackbox probes: black-box availability from outside the process.
+  #
+  # These catch what white-box metrics cannot - a process that is up and happily
+  # exporting metrics while its listener is unreachable, or TLS that expired.
+  # ---------------------------------------------------------------------------
+  - job_name: blackbox-http
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    static_configs:
+      - targets:
+          - http://api:4000/health/live
+          - http://api:4000/health/ready
+          - http://ai:8000/health
+          - http://web:8080/healthz
+          - http://nginx/nginx-health
+        labels:
+          tier: probe
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter:9115
+
+  # TLS certificate expiry. The single most common self-inflicted outage in a
+  # self-managed TLS setup, and invisible to every other check here.
+  - job_name: blackbox-tls
+    metrics_path: /probe
+    params:
+      module: [tls_connect]
+    static_configs:
+      # Probing the edge container rather than the public hostname keeps this
+      # working without egress and without DNS. The tls_connect module skips
+      # verification, which still yields probe_ssl_earliest_cert_expiry - the
+      # value the expiry alert is built on. Add the public hostname here too if
+      # you also want to catch a misissued/mismatched public certificate.
+      - targets:
+          - nginx:443
+        labels:
+          tier: probe
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter:9115
+
+  # ---------------------------------------------------------------------------
+  # OpenTelemetry Collector's own health/throughput metrics.
+  # ---------------------------------------------------------------------------
+  - job_name: otel-collector
+    static_configs:
+      - targets: ['otel-collector:8889']
+        labels:
+          service: otel-collector
+          tier: observability
+
+  - job_name: loki
+    static_configs:
+      - targets: ['loki:3100']
+        labels:
+          service: loki
+          tier: observability
+
+  - job_name: alertmanager
+    static_configs:
+      - targets: ['alertmanager:9093']
+        labels:
+          service: alertmanager
+          tier: observability

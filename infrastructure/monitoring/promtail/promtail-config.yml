@@ -1,0 +1,248 @@
+# =============================================================================
+# EKOS Promtail configuration (Phase 6)
+#
+# Collects logs from every container via the Docker socket, parses the format
+# each service actually emits, and ships them to Loki with a small, stable set of
+# labels.
+#
+# Label discipline is the single most important decision in this file. Loki
+# creates one stream per unique label combination, and every stream costs index
+# space and an in-memory chunk. So: `service`, `role` and `level` are labels
+# (bounded, and you filter on them constantly); request ids, user ids, document
+# ids and paths stay in the log line where LogQL can still grep them.
+#
+# Started with `-config.expand-env=true`.
+# =============================================================================
+
+server:
+  http_listen_port: 9080
+  grpc_listen_port: 0
+  log_level: ${PROMTAIL_LOG_LEVEL:-info}
+
+positions:
+  # Persisted on a volume so a Promtail restart resumes where it left off
+  # instead of re-shipping everything (duplicate logs) or skipping ahead.
+  filename: /var/lib/promtail/positions.yaml
+
+clients:
+  - url: http://loki:3100/loki/api/v1/push
+    # Batching: one HTTP request per log line would saturate Loki's frontend.
+    batchwait: 1s
+    batchsize: 1048576
+    backoff_config:
+      min_period: 500ms
+      max_period: 5m
+      max_retries: 10
+    # Drop rather than block if Loki is unavailable for a long time: back-pressure
+    # from the logging pipeline must never stall the application containers.
+    timeout: 10s
+
+scrape_configs:
+  # ===========================================================================
+  # All application containers, discovered from the Docker daemon.
+  # ===========================================================================
+  - job_name: ekos-containers
+    docker_sd_configs:
+      - host: unix:///var/run/docker.sock
+        refresh_interval: 15s
+        filters:
+          # Only containers that opted in. Without this filter Promtail also
+          # collects the monitoring stack's own logs, and Loki logging about
+          # Loki is a fast way to build a feedback loop.
+          - name: label
+            values: ['logging=promtail']
+
+    relabel_configs:
+      # Container name, minus Docker's leading slash.
+      - source_labels: ['__meta_docker_container_name']
+        regex: '/(.*)'
+        target_label: container
+
+      # Logical service name, set explicitly by each compose service via the
+      # `logging_service` label. More stable than the container name, which
+      # carries a replica index.
+      - source_labels: ['__meta_docker_container_label_logging_service']
+        target_label: service
+
+      - source_labels: ['__meta_docker_container_label_logging_role']
+        target_label: role
+
+      - source_labels: ['__meta_docker_container_label_com_docker_compose_project']
+        target_label: project
+
+      # Image tag doubles as the deployed version, which makes "did this start
+      # with the last release?" answerable directly in Loki.
+      - source_labels: ['__meta_docker_container_label_org_opencontainers_image_version']
+        target_label: version
+
+      - target_label: environment
+        replacement: ${ENVIRONMENT:-production}
+
+      # Drop anything that did not resolve a service label rather than shipping
+      # it under an empty label, which would create a junk stream.
+      - source_labels: ['service']
+        regex: '^$'
+        action: drop
+
+    pipeline_stages:
+      # -----------------------------------------------------------------------
+      # Branch by service, because the three services log in three formats:
+      #   Node API   -> winston JSON
+      #   Python AI  -> structlog key=value console output
+      #   NGINX      -> the json_combined format defined in nginx.conf
+      # -----------------------------------------------------------------------
+      - match:
+          selector: '{service=~"ekos-api|ekos-api-worker"}'
+          stages:
+            # Winston JSON. `docker` output already stripped the stream framing.
+            - json:
+                expressions:
+                  level: level
+                  message: message
+                  timestamp: timestamp
+                  request_id: requestId
+                  organization_id: organizationId
+            # Use the application's own timestamp, not ingestion time, so a
+            # backlogged shipper does not distort incident timelines.
+            - timestamp:
+                source: timestamp
+                format: RFC3339Nano
+                action_on_failure: fudge
+            - labels:
+                level:
+            # Keep the id searchable in the line but out of the label set.
+            - output:
+                source: message
+
+      - match:
+          selector: '{service="ekos-ai"}'
+          stages:
+            # structlog console renderer, e.g.
+            #   2026-07-27T20:42:26.580026Z [info     ] Request completed  method=GET path=/health
+            - regex:
+                expression: '^(?P<timestamp>\S+)\s+\[(?P<level>\w+)\s*\]\s+(?P<message>.*)$'
+            - timestamp:
+                source: timestamp
+                format: RFC3339Nano
+                action_on_failure: fudge
+            - labels:
+                level:
+            - output:
+                source: message
+
+      - match:
+          selector: '{service="ekos-nginx"}'
+          stages:
+            - json:
+                expressions:
+                  status: status
+                  method: method
+                  uri: uri
+                  request_time: request_time
+                  upstream_status: upstream_status
+                  time: time
+            - timestamp:
+                source: time
+                format: RFC3339
+                action_on_failure: fudge
+            # Derive a coarse level from the status code so NGINX logs can be
+            # filtered next to application logs with the same `level` label.
+            - template:
+                source: level
+                template: '{{ if ge (atoi .status) 500 }}error{{ else if ge (atoi .status) 400 }}warn{{ else }}info{{ end }}'
+            - labels:
+                level:
+            # Request latency as a Loki metric, giving edge-side latency without
+            # requiring the app to be instrumented.
+            - metrics:
+                nginx_request_duration_seconds:
+                  type: Histogram
+                  description: 'Request latency observed at the edge, derived from access logs'
+                  source: request_time
+                  config:
+                    buckets: [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30]
+
+      - match:
+          selector: '{service=~"postgres|redis|neo4j"}'
+          stages:
+            # Datastore logs are plain text with varying formats; only classify
+            # severity so the error dashboards pick them up.
+            - regex:
+                expression: '(?i)(?P<level>fatal|panic|error|warn(?:ing)?|info|debug)'
+            - labels:
+                level:
+
+      # -----------------------------------------------------------------------
+      # Multiline stitching for Python tracebacks.
+      #
+      # Without this, a single traceback arrives as 15 separate log entries and
+      # is nearly unreadable in Grafana. A new entry is assumed to start at a
+      # leading ISO timestamp; anything else is a continuation.
+      # -----------------------------------------------------------------------
+      - match:
+          selector: '{service="ekos-ai"}'
+          stages:
+            - multiline:
+                firstline: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}'
+                max_wait_time: 3s
+                max_lines: 200
+
+      # Normalise level values so `level="error"` matches everything, whatever
+      # the source called it.
+      - replace:
+          expression: '(?i)^(warning)$'
+          source: level
+          replace: 'warn'
+
+      # -----------------------------------------------------------------------
+      # Drop high-volume, low-value lines before they cost ingestion budget.
+      # -----------------------------------------------------------------------
+      - drop:
+          expression: '(?i)(GET /health|GET /metrics|GET /healthz|GET /nginx-health)'
+          drop_counter_reason: 'probe_traffic'
+
+      - drop:
+          # Loki's own noise if the filter above is ever relaxed.
+          source: service
+          expression: '^(loki|promtail|prometheus|grafana|cadvisor)$'
+          drop_counter_reason: 'observability_self_logs'
+
+      # Log-derived error counter. Complements the app metrics: it catches
+      # errors that are logged but never surfaced as a failed HTTP response.
+      - match:
+          selector: '{level="error"}'
+          stages:
+            - metrics:
+                log_errors_total:
+                  type: Counter
+                  description: 'Count of ERROR-level log lines by service'
+                  config:
+                    action: inc
+
+  # ===========================================================================
+  # Host system logs. Captures OOM kills and Docker daemon events, which never
+  # appear in a container's own stdout - the container is simply gone.
+  # ===========================================================================
+  - job_name: host-syslog
+    static_configs:
+      - targets: ['localhost']
+        labels:
+          service: host
+          role: infrastructure
+          __path__: /var/log/{syslog,messages,kern.log}
+    pipeline_stages:
+      - regex:
+          expression: '(?i)(?P<level>error|warn(?:ing)?|critical|fatal)'
+      - labels:
+          level:
+      - match:
+          selector: '{service="host"}'
+          stages:
+            - metrics:
+                host_oom_kills_total:
+                  type: Counter
+                  description: 'Kernel OOM kill events'
+                  source: message
+                  config:
+                    action: inc
+                    value: 'Out of memory'

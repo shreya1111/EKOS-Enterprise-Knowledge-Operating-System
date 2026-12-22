@@ -43,4 +43,33 @@ export const auditLogRepository = {
       },
     });
   },
+
+  // ---------------------------------------------------------------------
+  // Phase 5: Analytics aggregations (User Activity / Organization Activity)
+  // ---------------------------------------------------------------------
+
+  async activityByUser(
+    organizationId: string,
+    since?: Date
+  ): Promise<Array<{ userId: string | null; count: number }>> {
+    const results = await prisma.auditLog.groupBy({
+      by: ['userId'],
+      where: { organizationId, ...(since ? { createdAt: { gte: since } } : {}) },
+      _count: { id: true },
+      orderBy: { _count: { id: 'desc' } },
+    });
+    return results.map((r) => ({ userId: r.userId, count: r._count.id }));
+  },
+
+  async activityByResource(
+    organizationId: string,
+    since?: Date
+  ): Promise<Array<{ resource: string; action: string; count: number }>> {
+    const results = await prisma.auditLog.groupBy({
+      by: ['resource', 'action'],
+      where: { organizationId, ...(since ? { createdAt: { gte: since } } : {}) },
+      _count: { id: true },
+    });
+    return results.map((r) => ({ resource: r.resource, action: r.action, count: r._count.id }));
+  },
 };

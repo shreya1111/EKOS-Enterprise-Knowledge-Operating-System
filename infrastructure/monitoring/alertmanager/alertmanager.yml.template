@@ -1,0 +1,187 @@
+# =============================================================================
+# EKOS Alertmanager configuration TEMPLATE (Phase 6)
+#
+# Alertmanager does not expand environment variables in its config file, so this
+# is a template: `infrastructure/scripts/render-monitoring-config.sh` runs
+# envsubst over it and writes infrastructure/monitoring/generated/alertmanager.yml,
+# which is what docker-compose.monitoring.yml mounts. deploy.sh runs the renderer
+# automatically.
+#
+# Routing philosophy: severity decides the channel and the urgency, category
+# decides the grouping.
+#
+# Credentials are NEVER templated into this file. Secrets are read at runtime
+# from files under /etc/alertmanager/secrets via the `*_file` keys below, so the
+# rendered config can be inspected and diffed safely.
+# =============================================================================
+
+global:
+  # How long to wait before declaring a firing alert resolved once Prometheus
+  # stops sending it. Must exceed the Prometheus evaluation interval by a wide
+  # margin or alerts flap resolved/firing during a slow evaluation cycle.
+  resolve_timeout: 5m
+
+  smtp_smarthost: '${SMTP_HOST}:${SMTP_PORT}'
+  smtp_from: '${ALERT_EMAIL_FROM}'
+  smtp_auth_username: '${SMTP_USER}'
+  smtp_auth_password_file: /etc/alertmanager/secrets/smtp_password
+  smtp_require_tls: true
+
+templates:
+  - /etc/alertmanager/templates/*.tmpl
+
+# -----------------------------------------------------------------------------
+# Inhibition: suppress alerts that are downstream consequences of a bigger one.
+#
+# Without these, a single host failure produces dozens of pages (target down,
+# error rate, latency, queue stalled, probe failing) that all describe the same
+# incident and bury the actual root cause.
+# -----------------------------------------------------------------------------
+inhibit_rules:
+  # A total API outage explains any API error-rate/latency alert.
+  - source_matchers:
+      - alertname = AllApiReplicasDown
+    target_matchers:
+      - category = api
+    equal: ['cluster']
+
+  # Postgres being down explains almost everything else.
+  - source_matchers:
+      - alertname = PostgresDown
+    target_matchers:
+      - category =~ "api|ai|queue"
+    equal: ['cluster']
+
+  # Redis being down explains every queue alert.
+  - source_matchers:
+      - alertname = RedisDown
+    target_matchers:
+      - category = queue
+    equal: ['cluster']
+
+  # A stalled queue explains a growing backlog on the same queue.
+  - source_matchers:
+      - alertname = QueueStalled
+    target_matchers:
+      - alertname = QueueBacklogGrowing
+    equal: ['queue']
+
+  # Critical always silences the warning-level version of the same condition.
+  - source_matchers:
+      - severity = critical
+    target_matchers:
+      - severity = warning
+    equal: ['alertname', 'instance']
+
+  # A down target cannot also be meaningfully "slow".
+  - source_matchers:
+      - alertname = TargetDown
+    target_matchers:
+      - severity =~ "warning|info"
+    equal: ['instance']
+
+route:
+  receiver: default
+  # Group by alertname AND cluster so one notification covers all affected
+  # instances of the same problem instead of one per replica.
+  group_by: ['alertname', 'cluster', 'category']
+  # Wait briefly to let related alerts join the same group - a rolling restart
+  # fires several targets a few seconds apart.
+  group_wait: 30s
+  group_interval: 5m
+  # Re-notify about a still-firing alert this often. 4h avoids both nagging and
+  # a forgotten incident.
+  repeat_interval: 4h
+
+  routes:
+    # Watchdog / heartbeat: routed to a dead-man's-switch receiver. Its ABSENCE
+    # is the signal, so it must never be grouped or throttled.
+    - receiver: 'null'
+      matchers:
+        - alertname = Watchdog
+
+    # Pages: immediate, low group_wait, aggressive repeat.
+    - receiver: critical-pager
+      matchers:
+        - severity = critical
+      group_wait: 10s
+      group_interval: 2m
+      repeat_interval: 30m
+      continue: true
+
+    # Critical alerts also land in the ops chat channel for shared visibility.
+    - receiver: ops-slack
+      matchers:
+        - severity = critical
+
+    - receiver: security-team
+      matchers:
+        - category = security
+      group_wait: 30s
+      repeat_interval: 2h
+
+    - receiver: cost-owner
+      matchers:
+        - category = cost
+      group_wait: 5m
+      repeat_interval: 24h
+
+    - receiver: ops-slack
+      matchers:
+        - severity = warning
+
+    # Info alerts are dashboard context, not something to interrupt anyone with.
+    - receiver: 'null'
+      matchers:
+        - severity = info
+
+receivers:
+  - name: default
+    email_configs:
+      - to: '${ALERT_EMAIL_TO}'
+        send_resolved: true
+
+  # Sink for alerts that are intentionally not delivered.
+  - name: 'null'
+
+  - name: critical-pager
+    # Webhook rather than a vendor-specific integration: it works with
+    # PagerDuty/Opsgenie/an internal service behind the same URL, so switching
+    # providers is a URL change, not a config rewrite.
+    webhook_configs:
+      - url_file: /etc/alertmanager/secrets/pager_webhook_url
+        send_resolved: true
+        max_alerts: 0
+    email_configs:
+      - to: '${ALERT_EMAIL_ONCALL}'
+        send_resolved: true
+        headers:
+          Subject: '[EKOS CRITICAL] {{ .CommonLabels.alertname }} ({{ .Alerts.Firing | len }} firing)'
+
+  - name: ops-slack
+    slack_configs:
+      - api_url_file: /etc/alertmanager/secrets/slack_webhook_url
+        channel: '${SLACK_ALERT_CHANNEL}'
+        send_resolved: true
+        title: '{{ template "ekos.slack.title" . }}'
+        text: '{{ template "ekos.slack.text" . }}'
+
+  - name: security-team
+    email_configs:
+      - to: '${ALERT_EMAIL_SECURITY}'
+        send_resolved: true
+        headers:
+          Subject: '[EKOS SECURITY] {{ .CommonLabels.alertname }}'
+    slack_configs:
+      - api_url_file: /etc/alertmanager/secrets/slack_webhook_url
+        channel: '${SLACK_SECURITY_CHANNEL}'
+        send_resolved: true
+        title: '{{ template "ekos.slack.title" . }}'
+        text: '{{ template "ekos.slack.text" . }}'
+
+  - name: cost-owner
+    email_configs:
+      - to: '${ALERT_EMAIL_TO}'
+        send_resolved: false
+        headers:
+          Subject: '[EKOS COST] {{ .CommonLabels.alertname }}'

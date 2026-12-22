@@ -39,12 +39,16 @@ export const permissionRepository = {
       where: {
         userId,
         organizationId,
+        isActive: true,
+        organization: { isActive: true, deletedAt: null },
+        role: { isActive: true, deletedAt: null, OR: [{ organizationId }, { organizationId: null, isSystem: true }] },
         deletedAt: null,
       },
       include: {
         role: {
           include: {
             permissions: {
+              where: { permission: { isActive: true, deletedAt: null } },
               include: {
                 permission: true,
               },

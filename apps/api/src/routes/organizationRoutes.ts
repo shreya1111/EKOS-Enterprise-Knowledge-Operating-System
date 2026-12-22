@@ -16,10 +16,18 @@ router.use(authenticate);
 
 router.post('/', validate(createOrganizationSchema), organizationController.create);
 router.get('/', organizationController.getUserOrganizations);
+// Authorize the resource named by the URL, including reads.
+router.use('/:id', (req, res, next) => {
+  const supplied = req.headers['x-organization-id'];
+  if (supplied && supplied !== req.params.id) {
+    res.sendStatus(403);
+    return;
+  }
+  req.headers['x-organization-id'] = req.params.id;
+  return requireOrganization(req, res, next);
+});
 router.get('/:id', organizationController.getById);
 
-// Organization-specific routes
-router.use('/:id', requireOrganization);
 router.put(
   '/:id',
   requireRole('owner', 'admin'),
@@ -27,6 +35,7 @@ router.put(
   organizationController.update
 );
 router.delete('/:id', requireRole('owner'), organizationController.delete);
+
 router.post(
   '/:id/invite',
   requireRole('owner', 'admin', 'manager'),

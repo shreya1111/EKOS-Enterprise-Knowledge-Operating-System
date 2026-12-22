@@ -1,0 +1,721 @@
+# =============================================================================
+# EKOS alert rules (Phase 6)
+#
+# Conventions used throughout:
+#   severity: critical -> pages a human immediately (user-visible or data at risk)
+#   severity: warning  -> ticket / business-hours follow-up
+#   severity: info     -> dashboard annotation only, routed to a low-noise channel
+#
+# Every rule carries a `for:` clause. Alerting on an instantaneous sample is how
+# monitoring becomes noise: a single slow scrape or a rolling deploy would page
+# on-call. The `for` windows below are set to just longer than a normal deploy
+# or restart takes.
+#
+# Every annotation includes a runbook pointer so the person woken up at 3am is
+# not starting from a blank page (see docs/RUNBOOK.md).
+# =============================================================================
+
+groups:
+  # ===========================================================================
+  # Availability: is anything up at all?
+  # ===========================================================================
+  - name: ekos_availability
+    rules:
+      - alert: TargetDown
+        expr: up == 0
+        for: 2m
+        labels:
+          severity: critical
+          category: availability
+        annotations:
+          summary: 'Scrape target down: {{ $labels.job }} / {{ $labels.instance }}'
+          description: >-
+            Prometheus has been unable to scrape {{ $labels.instance }}
+            (job {{ $labels.job }}) for over 2 minutes. Either the process is
+            gone or its metrics endpoint is unreachable.
+          runbook: 'docs/RUNBOOK.md#target-down'
+
+      - alert: AllApiReplicasDown
+        expr: absent(up{job="ekos-api"} == 1)
+        for: 1m
+        labels:
+          severity: critical
+          category: availability
+          page: 'true'
+        annotations:
+          summary: 'Total Node API outage - no healthy replicas'
+          description: >-
+            No ekos-api replica is reporting healthy. The application is fully
+            unavailable. `absent()` is used rather than a count so this fires
+            even if service discovery returns nothing at all.
+          runbook: 'docs/RUNBOOK.md#total-api-outage'
+
+      - alert: AllAiReplicasDown
+        expr: absent(up{job="ekos-ai"} == 1)
+        for: 2m
+        labels:
+          severity: critical
+          category: availability
+        annotations:
+          summary: 'Total AI service outage - no healthy replicas'
+          description: >-
+            Document processing, search, chat, graph and agent endpoints are all
+            unavailable. Node API auth/CRUD may still be serving.
+          runbook: 'docs/RUNBOOK.md#total-ai-outage'
+
+      - alert: BlackboxProbeFailing
+        expr: probe_success == 0
+        for: 3m
+        labels:
+          severity: critical
+          category: availability
+        annotations:
+          summary: 'Endpoint probe failing: {{ $labels.instance }}'
+          description: >-
+            Black-box probe of {{ $labels.instance }} has failed for 3 minutes.
+            This catches a process that is up and exporting metrics while its
+            listener is unreachable.
+          runbook: 'docs/RUNBOOK.md#probe-failure'
+
+      - alert: ApiReadinessDegraded
+        expr: probe_success{instance=~".*/health/ready"} == 0
+        for: 5m
+        labels:
+          severity: warning
+          category: availability
+        annotations:
+          summary: 'API readiness probe failing'
+          description: >-
+            /health/ready is returning 503, meaning a hard dependency (Postgres
+            or Redis) is unreachable from the API. Check the component breakdown
+            in the probe response body.
+          runbook: 'docs/RUNBOOK.md#readiness-failure'
+
+  # ===========================================================================
+  # API health: latency and errors
+  # ===========================================================================
+  - name: ekos_api_health
+    rules:
+      - alert: ApiHighErrorRate
+        expr: ekos:api_error_ratio:5m > 0.05
+        for: 5m
+        labels:
+          severity: critical
+          category: api
+        annotations:
+          summary: 'Node API 5xx rate above 5% ({{ $value | humanizePercentage }})'
+          description: >-
+            More than 5% of API responses are 5xx over the last 5 minutes.
+            The 5% threshold sits well above normal background noise, so this
+            represents real user-visible failure rather than isolated errors.
+          runbook: 'docs/RUNBOOK.md#api-error-rate'
+
+      - alert: ApiElevatedErrorRate
+        expr: ekos:api_error_ratio:5m > 0.01
+        for: 15m
+        labels:
+          severity: warning
+          category: api
+        annotations:
+          summary: 'Node API 5xx rate above 1% ({{ $value | humanizePercentage }})'
+          description: >-
+            A sustained low-level error rate. Often a single failing route rather
+            than a systemic problem - break down by route in Grafana.
+          runbook: 'docs/RUNBOOK.md#api-error-rate'
+
+      - alert: ApiHighLatency
+        expr: ekos:api_latency_p95:5m > 2
+        for: 10m
+        labels:
+          severity: warning
+          category: api
+        annotations:
+          summary: 'Node API p95 latency above 2s ({{ $value | humanizeDuration }})'
+          description: >-
+            p95 rather than average: an average stays comfortable while a
+            meaningful slice of users time out. Check DB latency, event-loop lag
+            and queue pressure before scaling.
+          runbook: 'docs/RUNBOOK.md#api-latency'
+
+      - alert: ApiSevereLatency
+        expr: ekos:api_latency_p99:5m > 10
+        for: 5m
+        labels:
+          severity: critical
+          category: api
+        annotations:
+          summary: 'Node API p99 latency above 10s ({{ $value | humanizeDuration }})'
+          description: 'Requests are approaching client timeout. Treat as a partial outage.'
+          runbook: 'docs/RUNBOOK.md#api-latency'
+
+      - alert: ApiEventLoopBlocked
+        expr: nodejs_eventloop_lag_p99_seconds{job=~"ekos-api|ekos-api-worker"} > 0.5
+        for: 5m
+        labels:
+          severity: warning
+          category: api
+        annotations:
+          summary: 'Node event loop lag p99 above 500ms on {{ $labels.instance }}'
+          description: >-
+            Synchronous CPU work is blocking the event loop, which adds latency
+            to every concurrent request on this replica regardless of what it is
+            doing. Usual causes: large JSON serialisation, PDF/Excel rendering,
+            or crypto in the request path.
+          runbook: 'docs/RUNBOOK.md#event-loop-lag'
+
+      - alert: ApiRateLimitingHeavily
+        expr: sum(rate(ekos_http_requests_total{status_code="429"}[5m])) > 10
+        for: 10m
+        labels:
+          severity: warning
+          category: api
+        annotations:
+          summary: 'High volume of 429 responses ({{ $value | printf "%.1f" }}/s)'
+          description: >-
+            Either an abusive client or a rate limit set too low for legitimate
+            traffic. Check whether the 429s concentrate on one client IP.
+          runbook: 'docs/RUNBOOK.md#rate-limiting'
+
+  # ===========================================================================
+  # AI service health
+  # ===========================================================================
+  - name: ekos_ai_health
+    rules:
+      - alert: AiHighErrorRate
+        expr: ekos:ai_error_ratio:5m > 0.05
+        for: 5m
+        labels:
+          severity: critical
+          category: ai
+        annotations:
+          summary: 'AI service 5xx rate above 5% ({{ $value | humanizePercentage }})'
+          description: 'Document processing, search or chat requests are failing.'
+          runbook: 'docs/RUNBOOK.md#ai-error-rate'
+
+      - alert: AiHighLatency
+        expr: ekos:ai_latency_p95:5m > 30
+        for: 10m
+        labels:
+          severity: warning
+          category: ai
+        annotations:
+          summary: 'AI service p95 latency above 30s ({{ $value | humanizeDuration }})'
+          description: >-
+            The threshold is deliberately generous: agent runs and hybrid search
+            are legitimately slow. Breaching it means something beyond normal
+            model latency, typically embedding-model contention or LLM backoff.
+          runbook: 'docs/RUNBOOK.md#ai-latency'
+
+      - alert: LlmProviderFailing
+        expr: ekos:llm_error_ratio:5m > 0.2
+        for: 5m
+        labels:
+          severity: critical
+          category: llm
+        annotations:
+          summary: 'LLM provider {{ $labels.provider }} failing {{ $value | humanizePercentage }} of calls'
+          description: >-
+            The LLM provider is rejecting or failing more than 20% of requests.
+            Most often rate limiting or an expired/rotated API key. RAG answers
+            and every agent node depend on this.
+          runbook: 'docs/RUNBOOK.md#llm-failure'
+
+      - alert: LlmProviderRateLimited
+        expr: sum(rate(ekos_ai_llm_requests_total{outcome="rate_limited"}[5m])) > 0.5
+        for: 10m
+        labels:
+          severity: warning
+          category: llm
+        annotations:
+          summary: 'Sustained LLM rate limiting ({{ $value | printf "%.2f" }}/s)'
+          description: >-
+            Requests are being throttled by the provider. Retries with backoff
+            will absorb short bursts; a sustained rate means the workload exceeds
+            the account quota.
+          runbook: 'docs/RUNBOOK.md#llm-rate-limit'
+
+      - alert: LlmLatencyHigh
+        expr: ekos:llm_latency_p95:5m > 60
+        for: 10m
+        labels:
+          severity: warning
+          category: llm
+        annotations:
+          summary: 'LLM p95 latency above 60s for {{ $labels.model }}'
+          description: 'Provider-side slowness. Every dependent request inherits this latency.'
+          runbook: 'docs/RUNBOOK.md#llm-failure'
+
+      - alert: LlmTokenBudgetBurn
+        expr: sum(ekos:llm_tokens_per_hour) > 5000000
+        for: 30m
+        labels:
+          severity: warning
+          category: cost
+        annotations:
+          summary: 'LLM token burn rate above budget ({{ $value | humanize }} tokens/h)'
+          description: >-
+            Cost guardrail rather than a reliability signal. A runaway agent loop
+            or a retry storm shows up here long before it shows up on an invoice.
+          runbook: 'docs/RUNBOOK.md#token-budget'
+
+      - alert: VectorStoreFailing
+        expr: |
+          sum(rate(ekos_ai_vector_operations_total{outcome!="success"}[10m]))
+          /
+          clamp_min(sum(rate(ekos_ai_vector_operations_total[10m])), 0.001) > 0.1
+        for: 10m
+        labels:
+          severity: critical
+          category: ai
+        annotations:
+          summary: 'ChromaDB operations failing ({{ $value | humanizePercentage }})'
+          description: >-
+            Embedded ChromaDB is failing. Because it is persistent-on-disk, the
+            usual cause is the storage volume: full, read-only, or a corrupted
+            index after an unclean shutdown.
+          runbook: 'docs/RUNBOOK.md#chromadb-failure'
+
+  # ===========================================================================
+  # Queues and background processing (Phase 5 workflow engine)
+  # ===========================================================================
+  - name: ekos_queues
+    rules:
+      - alert: QueueBacklogGrowing
+        expr: ekos:queue_depth > 500
+        for: 15m
+        labels:
+          severity: warning
+          category: queue
+        annotations:
+          summary: 'Queue {{ $labels.queue }} backlog above 500 jobs ({{ $value }})'
+          description: >-
+            Arrival rate exceeds processing rate. Scale api-worker replicas or
+            raise WORKFLOW_QUEUE_CONCURRENCY.
+          runbook: 'docs/RUNBOOK.md#queue-backlog'
+
+      - alert: QueueStalled
+        expr: ekos:queue_oldest_job_age > 900 and ekos:queue_active == 0
+        for: 5m
+        labels:
+          severity: critical
+          category: queue
+        annotations:
+          summary: 'Queue {{ $labels.queue }} is stalled - oldest job {{ $value | humanizeDuration }} old, nothing active'
+          description: >-
+            Jobs are waiting while no worker is processing anything. This is the
+            distinguishing test between "busy" and "broken": depth alone cannot
+            tell a fast-draining spike from a dead consumer.
+          runbook: 'docs/RUNBOOK.md#queue-stalled'
+
+      - alert: NoQueueWorkers
+        expr: ekos:queue_workers == 0
+        for: 5m
+        labels:
+          severity: critical
+          category: queue
+        annotations:
+          summary: 'No workers registered for queue {{ $labels.queue }}'
+          description: >-
+            Nothing is consuming this queue. Scheduled triggers and workflow
+            executions will accumulate silently until a worker returns.
+          runbook: 'docs/RUNBOOK.md#no-workers'
+
+      - alert: QueueJobFailures
+        expr: ekos:queue_failure_rate:15m > 0.1
+        for: 15m
+        labels:
+          severity: warning
+          category: queue
+        annotations:
+          summary: 'Queue {{ $labels.queue }} failing {{ $value | printf "%.2f" }} jobs/s'
+          description: >-
+            Failed jobs are retained for the dead-letter view. Inspect them
+            before requeuing so the same failure is not replayed in a loop.
+          runbook: 'docs/RUNBOOK.md#queue-failures'
+
+      # Guards the multi-replica scheduler correctness fix. Firing in either
+      # direction is a real problem: 0 means nothing is scheduling, >1 means
+      # every scheduled workflow is being triggered multiple times.
+      - alert: SchedulerLeaderCountWrong
+        expr: sum(ekos_scheduler_leader) != 1
+        for: 5m
+        labels:
+          severity: critical
+          category: queue
+        annotations:
+          summary: 'Cron scheduler leader count is {{ $value }}, expected exactly 1'
+          description: >-
+            0 = scheduled triggers are not firing at all. >1 = the Redis lease
+            has been split and every scheduled workflow fires more than once.
+          runbook: 'docs/RUNBOOK.md#scheduler-leader'
+
+  # ===========================================================================
+  # Datastores
+  # ===========================================================================
+  - name: ekos_datastores
+    rules:
+      - alert: PostgresDown
+        expr: pg_up == 0
+        for: 1m
+        labels:
+          severity: critical
+          category: database
+        annotations:
+          summary: 'PostgreSQL is unreachable'
+          description: 'Every service depends on Postgres. Treat as a full outage.'
+          runbook: 'docs/RUNBOOK.md#postgres-down'
+
+      - alert: PostgresConnectionsHigh
+        expr: |
+          sum(pg_stat_activity_count) by (instance)
+          /
+          max(pg_settings_max_connections) by (instance) > 0.8
+        for: 10m
+        labels:
+          severity: warning
+          category: database
+        annotations:
+          summary: 'PostgreSQL connection usage above 80%'
+          description: >-
+            Prisma and SQLAlchemy each hold their own pool per replica, so total
+            connections scale with replica count. Exhaustion presents as request
+            timeouts, not as database errors, which makes it easy to misdiagnose.
+          runbook: 'docs/RUNBOOK.md#postgres-connections'
+
+      - alert: PostgresSlowQueries
+        expr: pg_stat_activity_max_tx_duration{state="active"} > 300
+        for: 5m
+        labels:
+          severity: warning
+          category: database
+        annotations:
+          summary: 'PostgreSQL transaction running longer than 5 minutes'
+          description: >-
+            A long transaction holds locks and blocks autovacuum, which degrades
+            the whole database over time, not just the offending query.
+          runbook: 'docs/RUNBOOK.md#postgres-slow-queries'
+
+      - alert: PostgresReplicationLag
+        expr: pg_replication_lag_seconds > 60
+        for: 5m
+        labels:
+          severity: warning
+          category: database
+        annotations:
+          summary: 'PostgreSQL replication lag above 60s'
+          description: 'A replica is falling behind; failover would lose recent writes.'
+          runbook: 'docs/RUNBOOK.md#postgres-replication'
+
+      - alert: RedisDown
+        expr: redis_up == 0
+        for: 1m
+        labels:
+          severity: critical
+          category: cache
+        annotations:
+          summary: 'Redis is unreachable'
+          description: >-
+            Takes out the cache (db 0), BullMQ queues (db 3), the Celery broker
+            (db 1/2) and the scheduler lease simultaneously.
+          runbook: 'docs/RUNBOOK.md#redis-down'
+
+      - alert: RedisMemoryHigh
+        expr: redis_memory_used_bytes / clamp_min(redis_memory_max_bytes, 1) > 0.85
+        for: 10m
+        labels:
+          severity: warning
+          category: cache
+        annotations:
+          summary: 'Redis memory usage above 85%'
+          description: >-
+            At maxmemory, eviction begins. With queue data in the same instance
+            an eviction is not a cache miss - it can drop a pending job.
+          runbook: 'docs/RUNBOOK.md#redis-memory'
+
+      - alert: RedisRejectedConnections
+        expr: rate(redis_rejected_connections_total[5m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          category: cache
+        annotations:
+          summary: 'Redis is rejecting connections'
+          description: 'maxclients reached. Each API/worker replica opens several connections.'
+          runbook: 'docs/RUNBOOK.md#redis-connections'
+
+      - alert: Neo4jDown
+        expr: up{job="neo4j"} == 0
+        for: 5m
+        labels:
+          severity: warning
+          category: database
+        annotations:
+          summary: 'Neo4j is unreachable'
+          description: >-
+            Warning, not critical: the AI service degrades graph and agent
+            endpoints to 503 while document, search and chat keep working.
+          runbook: 'docs/RUNBOOK.md#neo4j-down'
+
+      - alert: Neo4jPageCacheThrashing
+        expr: |
+          rate(neo4j_page_cache_page_faults_total[10m])
+          /
+          clamp_min(rate(neo4j_page_cache_hits_total[10m]), 1) > 0.5
+        for: 15m
+        labels:
+          severity: warning
+          category: database
+        annotations:
+          summary: 'Neo4j page cache hit ratio degraded'
+          description: >-
+            The graph no longer fits in the page cache, so traversals hit disk.
+            Raise NEO4J_server_memory_pagecache_size.
+          runbook: 'docs/RUNBOOK.md#neo4j-performance'
+
+  # ===========================================================================
+  # Host and container resources
+  # ===========================================================================
+  - name: ekos_resources
+    rules:
+      - alert: HostCpuHigh
+        expr: ekos:host_cpu_utilisation > 0.85
+        for: 15m
+        labels:
+          severity: warning
+          category: resources
+        annotations:
+          summary: 'Host CPU above 85% ({{ $value | humanizePercentage }})'
+          description: >-
+            15 minutes rather than 5: this platform legitimately spikes CPU
+            during embedding generation and report rendering, and a short spike
+            is not a problem worth waking someone for.
+          runbook: 'docs/RUNBOOK.md#high-cpu'
+
+      - alert: HostCpuCritical
+        expr: ekos:host_cpu_utilisation > 0.95
+        for: 10m
+        labels:
+          severity: critical
+          category: resources
+        annotations:
+          summary: 'Host CPU above 95% ({{ $value | humanizePercentage }})'
+          description: 'The host is saturated; latency across all services is affected.'
+          runbook: 'docs/RUNBOOK.md#high-cpu'
+
+      - alert: HostMemoryHigh
+        expr: ekos:host_memory_utilisation > 0.85
+        for: 10m
+        labels:
+          severity: warning
+          category: resources
+        annotations:
+          summary: 'Host memory above 85% ({{ $value | humanizePercentage }})'
+          description: >-
+            The embedding model alone holds ~1.5GB resident per AI replica. Check
+            replica counts before adding memory.
+          runbook: 'docs/RUNBOOK.md#high-memory'
+
+      - alert: HostMemoryCritical
+        expr: ekos:host_memory_utilisation > 0.95
+        for: 5m
+        labels:
+          severity: critical
+          category: resources
+        annotations:
+          summary: 'Host memory above 95% - OOM kills imminent'
+          description: 'The kernel OOM killer will start terminating containers.'
+          runbook: 'docs/RUNBOOK.md#high-memory'
+
+      - alert: ContainerMemoryNearLimit
+        expr: ekos:container_memory_utilisation > 0.9
+        for: 10m
+        labels:
+          severity: warning
+          category: resources
+        annotations:
+          summary: 'Container {{ $labels.name }} at {{ $value | humanizePercentage }} of its memory limit'
+          description: >-
+            A container hitting its own cgroup limit is OOM-killed and restarted
+            even while the host has memory free, which looks like a random crash.
+          runbook: 'docs/RUNBOOK.md#container-oom'
+
+      - alert: ContainerRestartLoop
+        expr: increase(kube_pod_container_status_restarts_total[15m]) > 3 or changes(container_start_time_seconds{name!=""}[15m]) > 3
+        for: 5m
+        labels:
+          severity: critical
+          category: resources
+        annotations:
+          summary: 'Container {{ $labels.name }} is restarting repeatedly'
+          description: >-
+            More than 3 restarts in 15 minutes. With `restart: unless-stopped`
+            a crash loop is otherwise invisible - the service appears "up"
+            between restarts.
+          runbook: 'docs/RUNBOOK.md#restart-loop'
+
+      - alert: DiskSpaceLow
+        expr: ekos:host_disk_utilisation > 0.8
+        for: 10m
+        labels:
+          severity: warning
+          category: resources
+        annotations:
+          summary: 'Filesystem {{ $labels.mountpoint }} above 80% full'
+          description: >-
+            Growth sources here are document storage, ChromaDB indexes, Postgres
+            WAL, Loki chunks and generated reports.
+          runbook: 'docs/RUNBOOK.md#disk-space'
+
+      - alert: DiskSpaceCritical
+        expr: ekos:host_disk_utilisation > 0.9
+        for: 5m
+        labels:
+          severity: critical
+          category: resources
+        annotations:
+          summary: 'Filesystem {{ $labels.mountpoint }} above 90% full'
+          description: >-
+            At 100% Postgres stops accepting writes and ChromaDB index writes
+            fail. Reclaim space now.
+          runbook: 'docs/RUNBOOK.md#disk-space'
+
+      - alert: DiskWillFillIn24h
+        expr: |
+          predict_linear(node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"}[6h], 24 * 3600) < 0
+        for: 30m
+        labels:
+          severity: warning
+          category: resources
+        annotations:
+          summary: 'Filesystem {{ $labels.mountpoint }} projected to fill within 24h'
+          description: >-
+            Predictive rather than threshold-based, so slow steady growth is
+            caught while there is still time to act rather than at 90%.
+          runbook: 'docs/RUNBOOK.md#disk-space'
+
+  # ===========================================================================
+  # Edge / TLS / security
+  # ===========================================================================
+  - name: ekos_edge
+    rules:
+      - alert: TlsCertificateExpiringSoon
+        expr: (probe_ssl_earliest_cert_expiry - time()) / 86400 < 14
+        for: 1h
+        labels:
+          severity: warning
+          category: security
+        annotations:
+          summary: 'TLS certificate for {{ $labels.instance }} expires in {{ $value | printf "%.0f" }} days'
+          description: >-
+            Renewal normally happens automatically at 30 days remaining, so
+            reaching 14 means renewal is failing.
+          runbook: 'docs/RUNBOOK.md#tls-renewal'
+
+      - alert: TlsCertificateExpiringCritical
+        expr: (probe_ssl_earliest_cert_expiry - time()) / 86400 < 3
+        for: 30m
+        labels:
+          severity: critical
+          category: security
+        annotations:
+          summary: 'TLS certificate for {{ $labels.instance }} expires in {{ $value | printf "%.1f" }} days'
+          description: 'Expiry makes the platform unreachable for every browser client.'
+          runbook: 'docs/RUNBOOK.md#tls-renewal'
+
+      - alert: NginxHighErrorRate
+        expr: |
+          sum(rate(nginx_http_requests_total[5m])) > 0
+          and
+          rate(nginx_connections_accepted[5m]) - rate(nginx_connections_handled[5m]) > 1
+        for: 10m
+        labels:
+          severity: warning
+          category: edge
+        annotations:
+          summary: 'NGINX is dropping connections'
+          description: >-
+            Accepted minus handled being positive means connections are dropped
+            before a response - usually worker_connections or file descriptor
+            exhaustion.
+          runbook: 'docs/RUNBOOK.md#nginx-dropped-connections'
+
+      - alert: AuthenticationFailureSpike
+        expr: sum(rate(ekos_http_requests_total{route=~".*/auth/login.*",status_code="401"}[5m])) > 5
+        for: 10m
+        labels:
+          severity: warning
+          category: security
+        annotations:
+          summary: 'Elevated failed login rate ({{ $value | printf "%.1f" }}/s)'
+          description: >-
+            Possible credential stuffing. The edge auth rate limit should absorb
+            it; if the rate stays high, the attack is distributed across IPs.
+          runbook: 'docs/RUNBOOK.md#auth-failure-spike'
+
+  # ===========================================================================
+  # Observability pipeline self-monitoring
+  # ===========================================================================
+  - name: ekos_observability
+    rules:
+      - alert: PrometheusRuleEvaluationFailing
+        expr: increase(prometheus_rule_evaluation_failures_total[10m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          category: observability
+        annotations:
+          summary: 'Prometheus rule evaluations are failing'
+          description: >-
+            A failing rule means the alerts derived from it are silently not
+            evaluating - the dangerous case where monitoring looks healthy.
+          runbook: 'docs/RUNBOOK.md#prometheus-rules'
+
+      - alert: PrometheusTsdbCompactionFailing
+        expr: increase(prometheus_tsdb_compactions_failed_total[1h]) > 0
+        for: 10m
+        labels:
+          severity: warning
+          category: observability
+        annotations:
+          summary: 'Prometheus TSDB compaction failing'
+          description: 'Usually disk pressure or corruption in the metrics volume.'
+          runbook: 'docs/RUNBOOK.md#prometheus-tsdb'
+
+      - alert: AlertmanagerNotificationsFailing
+        expr: increase(alertmanager_notifications_failed_total[15m]) > 0
+        for: 5m
+        labels:
+          severity: critical
+          category: observability
+        annotations:
+          summary: 'Alertmanager cannot deliver notifications via {{ $labels.integration }}'
+          description: >-
+            Alerts are firing but nobody is being told. This is the highest
+            priority observability failure.
+          runbook: 'docs/RUNBOOK.md#alertmanager-delivery'
+
+      - alert: LokiIngestionFailing
+        expr: increase(loki_request_duration_seconds_count{status_code=~"5.."}[10m]) > 10
+        for: 10m
+        labels:
+          severity: warning
+          category: observability
+        annotations:
+          summary: 'Loki is rejecting log writes'
+          description: >-
+            Logs are being dropped. Commonly the per-stream rate limit or
+            out-of-order timestamps after a clock skew.
+          runbook: 'docs/RUNBOOK.md#loki-ingestion'
+
+      - alert: OtelCollectorDroppingSpans
+        expr: increase(otelcol_processor_dropped_spans[10m]) > 0
+        for: 10m
+        labels:
+          severity: info
+          category: observability
+        annotations:
+          summary: 'OpenTelemetry collector is dropping spans'
+          description: >-
+            Informational: sampling or queue overflow. Traces are incomplete but
+            no user-facing impact.
+          runbook: 'docs/RUNBOOK.md#otel-drops'

@@ -1,22 +1,23 @@
-FROM node:18-alpine AS base
+FROM node:24-alpine AS base
 
 WORKDIR /app
 
 # Install dependencies
 COPY package*.json ./
-COPY apps/web/package*.json ./apps/web/
-COPY packages/ui/package*.json ./packages/ui/
-COPY packages/shared/package*.json ./packages/shared/
-COPY packages/types/package*.json ./packages/types/
+COPY apps/api/package.json ./apps/api/
+COPY apps/web/package.json ./apps/web/
+COPY packages/ui/package.json ./packages/ui/
+COPY packages/shared/package.json ./packages/shared/
+COPY packages/types/package.json ./packages/types/
+COPY packages/config/package.json ./packages/config/
+RUN apk add --no-cache openssl python3 make g++
+RUN npm ci
 
-RUN npm install
-
-# Copy source
 COPY . .
 
 # Build
-RUN npm run build
+RUN npm run build -w @ekos/web
 
 EXPOSE 3000
 
-CMD ["npm", "run", "dev"]
+CMD ["npm", "run", "dev", "-w", "@ekos/web", "--", "--host", "0.0.0.0"]

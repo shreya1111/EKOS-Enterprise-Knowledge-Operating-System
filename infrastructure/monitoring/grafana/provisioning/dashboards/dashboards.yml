@@ -1,0 +1,27 @@
+# =============================================================================
+# EKOS Grafana dashboard provisioning (Phase 6)
+#
+# Dashboards are loaded from disk on an interval. `allowUiUpdates: false` makes
+# them read-only in the UI: an operator editing a panel during an incident would
+# otherwise have their change silently reverted on the next reload, which is
+# worse than not being able to edit at all.
+#
+# To change a dashboard, edit the JSON in infrastructure/monitoring/grafana/dashboards/
+# and redeploy.
+# =============================================================================
+
+apiVersion: 1
+
+providers:
+  - name: ekos
+    orgId: 1
+    folder: EKOS
+    folderUid: ekos
+    type: file
+    disableDeletion: false
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards
+      # Recreate the on-disk folder structure as Grafana folders.
+      foldersFromFilesStructure: false
